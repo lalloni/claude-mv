@@ -423,3 +423,64 @@ func TestRestoreRejectsTamperedManifestPaths(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// names lists the entry names of dir as stored on disk (real case).
+func names(t *testing.T, dir string) []string {
+	t.Helper()
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, e := range ents {
+		out = append(out, e.Name())
+	}
+	return out
+}
+
+func caseInsensitive(t *testing.T, dir string) bool {
+	t.Helper()
+	write(t, filepath.Join(dir, "probe"), "")
+	defer os.Remove(filepath.Join(dir, "probe"))
+	return exists(filepath.Join(dir, "PROBE"))
+}
+
+func TestRestoreRenamesCaseOnlyFolderBack(t *testing.T) {
+	l, root := layout(t)
+	work := filepath.Join(root, "work")
+	write(t, filepath.Join(work, "Foo", "x"), "x")
+	if !caseInsensitive(t, work) {
+		t.Skip("filesystem is case-sensitive")
+	}
+	from, to := filepath.Join(work, "Foo"), filepath.Join(work, "foo")
+	mv := &FolderMove{From: from, To: to}
+
+	// Not renamed yet (crash before the rename): restore leaves it alone.
+	b, err := Create(l, "20261130T174100Z", nil, nil, mv, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Restore(l, b.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := names(t, work); len(got) != 1 || got[0] != "Foo" {
+		t.Fatalf("names %v", got)
+	}
+
+	// Renamed: restore brings back the original case.
+	if err := os.Rename(from, filepath.Join(work, "tmp")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(work, "tmp"), to); err != nil {
+		t.Fatal(err)
+	}
+	if err := Restore(l, b.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := names(t, work); len(got) != 1 || got[0] != "Foo" {
+		t.Fatalf("names %v", got)
+	}
+	if read(t, filepath.Join(from, "x")) != "x" {
+		t.Fatal("content lost")
+	}
+}

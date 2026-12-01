@@ -107,3 +107,45 @@ func TestRewriteStreamReadError(t *testing.T) {
 		t.Fatal("expected error")
 	}
 }
+
+func TestStringFieldTopLevelOnly(t *testing.T) {
+	cases := []struct {
+		in, want string
+		ok       bool
+	}{
+		{`{"a":{"sessionId":"nested"},"sessionId":"top"}`, "top", true},
+		{`{"sessionId":"a\"b"}`, `a"b`, true},
+		{`{"sessionId":5}`, "", false},
+		{`{"other":"x"}`, "", false},
+		{`not json`, "", false},
+		{``, "", false},
+	}
+	for _, c := range cases {
+		got, ok := StringField([]byte(c.in), "sessionId")
+		if got != c.want || ok != c.ok {
+			t.Errorf("%q: got %q,%v want %q,%v", c.in, got, ok, c.want, c.ok)
+		}
+	}
+}
+
+func TestRewriteLinesPassesEachLineWithEnding(t *testing.T) {
+	in := "a\r\nb\n\nc"
+	var seen []string
+	var out bytes.Buffer
+	n, err := RewriteLines(strings.NewReader(in), &out, func(line []byte) ([]byte, bool) {
+		seen = append(seen, string(line))
+		if bytes.HasPrefix(line, []byte("b")) {
+			return []byte("B\n"), true
+		}
+		return line, false
+	})
+	if err != nil || n != 1 {
+		t.Fatalf("n=%d err=%v", n, err)
+	}
+	if want := []string{"a\r\n", "b\n", "\n", "c"}; strings.Join(seen, "|") != strings.Join(want, "|") {
+		t.Fatalf("seen %q", seen)
+	}
+	if out.String() != "a\r\nB\n\nc" {
+		t.Fatalf("out %q", out.String())
+	}
+}

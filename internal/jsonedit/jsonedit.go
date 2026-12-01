@@ -123,11 +123,20 @@ func encodeString(s string) ([]byte, error) {
 // w. Line endings (including CRLF) and a missing final newline are preserved.
 // There is no line-length limit. It returns the number of changed lines.
 func RewriteStream(r io.Reader, w io.Writer, field string, fn func(string) (string, bool)) (changed int, err error) {
+	return RewriteLines(r, w, func(line []byte) ([]byte, bool) {
+		return RewriteField(line, field, fn)
+	})
+}
+
+// RewriteLines passes every line of r (including its line ending, if any) to
+// fn and writes what fn returns to w. There is no line-length limit. It
+// returns the number of lines for which fn reported a change.
+func RewriteLines(r io.Reader, w io.Writer, fn func(line []byte) ([]byte, bool)) (changed int, err error) {
 	br := bufio.NewReader(r)
 	for {
 		line, rerr := br.ReadBytes('\n')
 		if len(line) > 0 {
-			out, ok := RewriteField(line, field, fn)
+			out, ok := fn(line)
 			if ok {
 				changed++
 			}
@@ -142,4 +151,16 @@ func RewriteStream(r io.Reader, w io.Writer, field string, fn func(string) (stri
 			return changed, rerr
 		}
 	}
+}
+
+// StringField returns the value of the top-level string member field of the
+// JSON object in line. It reports false when the member is absent, is not a
+// string, or the line is not a JSON object. Bytes after the member are not
+// validated, so a truncated line may still yield a value.
+func StringField(line []byte, field string) (val string, ok bool) {
+	RewriteField(line, field, func(v string) (string, bool) {
+		val, ok = v, true
+		return v, false
+	})
+	return val, ok
 }

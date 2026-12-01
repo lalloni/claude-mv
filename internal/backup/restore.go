@@ -73,10 +73,19 @@ func Restore(l claudestate.Layout, id string, force bool) error {
 		}
 	}
 
-	renameBack := false
+	renameBack, caseOnly := false, false
 	if mv := m.FolderMove; mv != nil {
 		toExists, from := pathExists(mv.To), pathExists(mv.From)
 		switch {
+		case toExists && from && sameFile(mv.To, mv.From):
+			// Case-only rename on a case-insensitive filesystem: both names
+			// resolve to one directory; rename back unless it already has
+			// the original name.
+			has, err := hasExactName(mv.From)
+			if err != nil {
+				return err
+			}
+			renameBack, caseOnly = !has, true
 		case toExists && from:
 			return fmt.Errorf("cannot rename %s back to %s: destination exists", mv.To, mv.From)
 		case toExists:
@@ -87,7 +96,7 @@ func Restore(l claudestate.Layout, id string, force bool) error {
 	}
 
 	if renameBack {
-		if err := os.Rename(m.FolderMove.To, m.FolderMove.From); err != nil {
+		if err := renameFolder(m.FolderMove.To, m.FolderMove.From, caseOnly); err != nil {
 			return fmt.Errorf("rename folder back: %w", err)
 		}
 		if err := syncParents(m.FolderMove.To, m.FolderMove.From); err != nil {
@@ -156,6 +165,52 @@ func modifiedPaths(m *Manifest) ([]string, error) {
 		changed = append(changed, e.Path)
 	}
 	return changed, nil
+}
+
+// renameFolder renames from to to; a case-only rename goes through a
+// temporary sibling name, since a case-insensitive filesystem may treat a
+// direct rename as a no-op.
+func renameFolder(from, to string, caseOnly bool) error {
+	if !caseOnly {
+		return os.Rename(from, to)
+	}
+	tmp := filepath.Join(filepath.Dir(to), "."+filepath.Base(to)+".claude-mv-case")
+	if err := os.Rename(from, tmp); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, to); err != nil {
+		_ = os.Rename(tmp, from)
+		return err
+	}
+	return nil
+}
+
+// hasExactName reports whether p's parent directory holds an entry named
+// exactly filepath.Base(p), byte-for-byte, regardless of case folding.
+func hasExactName(p string) (bool, error) {
+	ents, err := os.ReadDir(filepath.Dir(p))
+	if err != nil {
+		return false, err
+	}
+	base := filepath.Base(p)
+	for _, e := range ents {
+		if e.Name() == base {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func sameFile(a, b string) bool {
+	ia, err := os.Lstat(a)
+	if err != nil {
+		return false
+	}
+	ib, err := os.Lstat(b)
+	if err != nil {
+		return false
+	}
+	return os.SameFile(ia, ib)
 }
 
 func pathExists(p string) bool {
