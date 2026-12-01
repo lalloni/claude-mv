@@ -9,7 +9,10 @@ import (
 var version = "dev"
 
 func main() {
-	home, _ := os.UserHomeDir()
+	home, err := os.UserHomeDir()
+	if err != nil {
+		home = "" // cli refuses unless --claude-dir and --claude-json are given
+	}
 	env := cli.Env{
 		Home: home,
 		IsTTY: func() bool {

@@ -44,6 +44,9 @@ func baseDir(scope Scope, dir, home, cwd string) (string, error) {
 	}
 	switch scope {
 	case ScopeUser:
+		if home == "" {
+			return "", fmt.Errorf("cannot determine the home directory for --scope user; set HOME or pass --dir")
+		}
 		return filepath.Join(home, ".claude"), nil
 	case ScopeProject:
 		return filepath.Join(gitRoot(cwd), ".claude"), nil

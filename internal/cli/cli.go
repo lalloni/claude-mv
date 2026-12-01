@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	"claude-mv/internal/apply"
@@ -32,6 +34,21 @@ type Env struct {
 	Now       func() time.Time
 	// Cwd returns the working directory; nil means os.Getwd.
 	Cwd func() (string, error)
+	// Signals, when set, replaces the process's SIGINT/SIGTERM/SIGHUP
+	// notifications during apply and restore (tests).
+	Signals <-chan os.Signal
+}
+
+// signals returns the interrupt channel for a long operation and a function
+// that stops listening. With Env.Signals unset it catches SIGINT, SIGTERM
+// and SIGHUP, so the default action (dying mid-step) cannot happen.
+func (e Env) signals() (<-chan os.Signal, func()) {
+	if e.Signals != nil {
+		return e.Signals, func() {}
+	}
+	ch := make(chan os.Signal, 1)
+	signal.Notify(ch, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	return ch, func() { signal.Stop(ch) }
 }
 
 func (e Env) tty() bool { return e.IsTTY != nil && e.IsTTY() }
@@ -65,15 +82,22 @@ func nonDefault(v, def string) string {
 	return v
 }
 
-func (c common) layout(env Env) claudestate.Layout {
+// errNoHome is reported when the home directory is unknown and the Claude
+// paths were not all given explicitly.
+var errNoHome = errors.New("cannot determine the home directory; set HOME or pass both --claude-dir and --claude-json")
+
+func (c common) layout(env Env) (claudestate.Layout, error) {
 	l := claudestate.Layout{ClaudeDir: c.claudeDir, ClaudeJSON: c.claudeJSON}
+	if env.Home == "" && (l.ClaudeDir == "" || l.ClaudeJSON == "") {
+		return l, errNoHome
+	}
 	if l.ClaudeDir == "" {
 		l.ClaudeDir = filepath.Join(env.Home, ".claude")
 	}
 	if l.ClaudeJSON == "" {
 		l.ClaudeJSON = filepath.Join(env.Home, ".claude.json")
 	}
-	return l
+	return l, nil
 }
 
 const usage = `Usage:
@@ -157,7 +181,11 @@ func runMove(args []string, in *bufio.Reader, stdout, stderr io.Writer, env Env)
 		fmt.Fprintln(stderr, "claude-mv: --apply needs an interactive terminal or --yes")
 		return 2
 	}
-	layout := c.layout(env)
+	layout, err := c.layout(env)
+	if err != nil {
+		fmt.Fprintf(stderr, "claude-mv: %v\n", err)
+		return 2
+	}
 
 	ids := append([]string(nil), sessions...)
 	if pick {
@@ -178,8 +206,7 @@ func runMove(args []string, in *bufio.Reader, stdout, stderr io.Writer, env Env)
 		Layout: layout, CheckProc: env.CheckProc,
 	}, env.proc())
 	if err != nil {
-		fmt.Fprintf(stderr, "claude-mv: %v\n", err)
-		return 1
+		return failApply(stdout, stderr, c.json, err, nil, "")
 	}
 
 	human := stdout
@@ -218,14 +245,12 @@ func runMove(args []string, in *bufio.Reader, stdout, stderr io.Writer, env Env)
 			return 0
 		}
 	}
-	res, err := apply.Apply(p, layout, apply.Faults{}, env.now())
-	switch {
-	case errors.Is(err, apply.ErrClaudeJSONChanged):
-		fmt.Fprintf(stderr, "claude-mv: %v\nNothing was changed. Retry the command.\n", err)
-		return 1
-	case err != nil:
-		fmt.Fprintf(stderr, "claude-mv: %v\n", err)
-		return 1
+	sig, stop := env.signals()
+	res, err := apply.ApplyWith(p, layout, apply.Options{Now: env.now(), Proc: env.proc(), Signals: sig})
+	stop()
+	if err != nil {
+		retry := followUpCommand(p, noMv, nonDefault(c.claudeDir, filepath.Join(env.Home, ".claude")), nonDefault(c.claudeJSON, filepath.Join(env.Home, ".claude.json")))
+		return failApply(stdout, stderr, c.json, err, res, retry)
 	}
 	if c.json {
 		writeJSON(stdout, res)
@@ -233,6 +258,43 @@ func runMove(args []string, in *bufio.Reader, stdout, stderr io.Writer, env Env)
 		printResult(stdout, res)
 	}
 	return 0
+}
+
+// failApply reports an apply (or planning) failure and returns exit code 1.
+// With --json, stdout still gets exactly one document: {"error", "backup_id"}.
+// retry is the command to re-run, if known.
+func failApply(stdout, stderr io.Writer, asJSON bool, err error, res *apply.Result, retry string) int {
+	id := ""
+	if res != nil {
+		id = res.BackupID
+	}
+	fmt.Fprintf(stderr, "claude-mv: %v\n", err)
+	var rb *apply.RollbackError
+	var live *apply.LiveSessionError
+	switch {
+	case errors.As(err, &rb): // first: it also wraps the original cause
+		fmt.Fprintf(stderr, "The rollback did not complete; files may be partly changed. Review them, then run: claude-mv restore %s --force\n", rb.BackupID)
+	case errors.As(err, &live):
+		if retry != "" {
+			fmt.Fprintf(stderr, "Quit those Claude session(s), then run in a separate terminal: %s\n", retry)
+		}
+	case id == "":
+		if errors.Is(err, apply.ErrClaudeJSONChanged) || errors.Is(err, apply.ErrStateChanged) {
+			fmt.Fprintln(stderr, "Nothing was changed. Retry the command.")
+		} else {
+			fmt.Fprintln(stderr, "Nothing was changed.")
+		}
+	case errors.Is(err, apply.ErrInterrupted):
+		fmt.Fprintf(stderr, "Interrupted; rolled back (backup %s kept).\n", id)
+	case errors.Is(err, apply.ErrClaudeJSONChanged):
+		fmt.Fprintf(stderr, "Rolled back (backup %s kept). Retry the command.\n", id)
+	default:
+		fmt.Fprintf(stderr, "Rolled back (backup %s kept).\n", id)
+	}
+	if asJSON {
+		writeJSON(stdout, map[string]string{"error": err.Error(), "backup_id": id})
+	}
+	return 1
 }
 
 // pickFor lists FROM's sessions and lets the user choose.
@@ -268,7 +330,12 @@ func runListSessions(args []string, stdout, stderr io.Writer, env Env) int {
 		fmt.Fprintf(stderr, "claude-mv: list-sessions needs FROM\n\n%s", usage)
 		return 2
 	}
-	ss, err := listFor(pos[0], c.layout(env))
+	l, err := c.layout(env)
+	if err != nil {
+		fmt.Fprintf(stderr, "claude-mv: %v\n", err)
+		return 2
+	}
+	ss, err := listFor(pos[0], l)
 	if err != nil {
 		fmt.Fprintf(stderr, "claude-mv: %v\n", err)
 		return 1
@@ -293,7 +360,12 @@ func runBackups(args []string, stdout, stderr io.Writer, env Env) int {
 		fmt.Fprintf(stderr, "claude-mv: backups takes no arguments\n\n%s", usage)
 		return 2
 	}
-	ms, err := backup.List(c.layout(env))
+	l, err := c.layout(env)
+	if err != nil {
+		fmt.Fprintf(stderr, "claude-mv: %v\n", err)
+		return 2
+	}
+	ms, err := backup.List(l)
 	if err != nil {
 		fmt.Fprintf(stderr, "claude-mv: %v\n", err)
 		return 1
@@ -320,7 +392,11 @@ func runRestore(args []string, stdout, stderr io.Writer, env Env) int {
 		fmt.Fprintf(stderr, "claude-mv: restore takes at most one backup id\n\n%s", usage)
 		return 2
 	}
-	l := c.layout(env)
+	l, err := c.layout(env)
+	if err != nil {
+		fmt.Fprintf(stderr, "claude-mv: %v\n", err)
+		return 2
+	}
 	var id string
 	if len(pos) == 1 {
 		id = pos[0]
@@ -336,9 +412,32 @@ func runRestore(args []string, stdout, stderr io.Writer, env Env) int {
 		}
 		id = ms[0].ID
 	}
-	err := backup.Restore(l, id, force)
+	unlock, err := backup.Lock(l)
+	if err != nil {
+		fmt.Fprintf(stderr, "claude-mv: %v\n", err)
+		return 1
+	}
+	// A restore is not interruptible half-way; hold signals until it is done.
+	sig, stop := env.signals()
+	rep, err := backup.RestoreWith(l, id, backup.RestoreOptions{Force: force})
+	interrupted := len(sig) > 0
+	stop()
+	unlock()
+	if interrupted {
+		fmt.Fprintln(stderr, "claude-mv: interrupt received; it was held until the restore finished")
+	}
+	for _, b := range rep.ByteRestored {
+		fmt.Fprintf(stderr, "WARNING: restored byte-for-byte from the backup because of --force, discarding every change made to it since the apply: %s\n", b)
+	}
+	for _, n := range rep.Notes {
+		fmt.Fprintf(stderr, "note: %s\n", n)
+	}
 	var mod *backup.ModifiedSinceApplyError
+	var shared *backup.SharedUndoError
 	switch {
+	case errors.As(err, &shared):
+		fmt.Fprintf(stderr, "claude-mv: cannot undo the apply's changes to %s: %s.\nNothing was restored. To restore it byte-for-byte from the backup (losing every change made to it since the apply), re-run: claude-mv restore %s --force\n", shared.Path, shared.Reason, id)
+		return 1
 	case errors.As(err, &mod):
 		fmt.Fprintf(stderr, "claude-mv: files changed since the apply:\n")
 		for _, p := range mod.Paths {

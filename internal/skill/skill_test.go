@@ -152,3 +152,12 @@ func TestCommandTemplate(t *testing.T) {
 		}
 	}
 }
+
+func TestInstallUserScopeNeedsHome(t *testing.T) {
+	if _, err := Install(ScopeUser, "", "", t.TempDir(), "v1"); err == nil || !strings.Contains(err.Error(), "home directory") {
+		t.Fatalf("err %v", err)
+	}
+	if _, err := Install(ScopeUser, t.TempDir(), "", t.TempDir(), "v1"); err != nil {
+		t.Fatalf("--dir should not need home: %v", err)
+	}
+}

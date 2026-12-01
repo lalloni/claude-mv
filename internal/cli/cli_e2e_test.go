@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"claude-mv/internal/apply"
+	"claude-mv/internal/backup"
 	"claude-mv/internal/claudestate/testfixture"
 	"claude-mv/internal/plan"
 )
@@ -472,5 +474,193 @@ func TestWarningsPrintedHumanAndJSON(t *testing.T) {
 	}
 	if ws, _ := p["warnings"].([]any); len(ws) != 1 || !strings.Contains(errs, "WARNING: no Claude state") {
 		t.Fatalf("warnings %v stderr %s", p["warnings"], errs)
+	}
+}
+
+func TestApplyFailureJSONIsOneDocument(t *testing.T) {
+	w := newWorld(t)
+	if err := os.MkdirAll(filepath.Join(w.f.Layout.BackupsDir(), "20261130T180000Z"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs := w.run(w.from, w.to, "--apply", "--yes", "--json")
+	var doc map[string]string
+	dec := json.NewDecoder(strings.NewReader(out))
+	if code != 1 || dec.Decode(&doc) != nil || dec.More() {
+		t.Fatalf("code=%d out=%q err=%s", code, out, errs)
+	}
+	if !strings.Contains(doc["error"], "already exists") || doc["backup_id"] != "" || !strings.Contains(errs, "Nothing was changed") {
+		t.Fatalf("doc %v err %s", doc, errs)
+	}
+}
+
+func TestApplyFailureAfterBackupReportsRollbackAndID(t *testing.T) {
+	w := newWorld(t)
+	parent := filepath.Dir(w.to)
+	if err := os.Chmod(parent, 0o555); err != nil { // the folder rename will fail
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(parent, 0o755) })
+	code, out, errs := w.run(w.from, w.to, "--apply", "--yes", "--json")
+	var doc map[string]string
+	if code != 1 || json.Unmarshal([]byte(out), &doc) != nil {
+		t.Fatalf("code=%d out=%q err=%s", code, out, errs)
+	}
+	if doc["backup_id"] != "20261130T180000Z" || !strings.Contains(doc["error"], "rolled back") ||
+		strings.Contains(errs, "Nothing was changed") || !strings.Contains(errs, "Rolled back (backup 20261130T180000Z kept)") {
+		t.Fatalf("doc %v err %s", doc, errs)
+	}
+	if !exists(w.from) || exists(w.f.ProjectDir(w.to)) {
+		t.Fatal("not rolled back")
+	}
+}
+
+func TestApplyRollbackFailedIsNotNothingChanged(t *testing.T) {
+	// A rewrite_claude_json failure whose rollback failed too: the typed
+	// rollback error must win over ErrClaudeJSONChanged.
+	err := &apply.RollbackError{Cause: apply.ErrClaudeJSONChanged, Err: os.ErrPermission, BackupID: "20261130T180000Z"}
+	var out, errb bytes.Buffer
+	code := failApply(&out, &errb, true, err, &apply.Result{BackupID: "20261130T180000Z"}, "claude-mv a b --apply")
+	if code != 1 || strings.Contains(errb.String(), "Nothing was changed") || strings.Contains(errb.String(), "Retry") ||
+		!strings.Contains(errb.String(), "claude-mv restore 20261130T180000Z --force") {
+		t.Fatalf("code=%d err=%s", code, errb.String())
+	}
+	var doc map[string]string
+	if json.Unmarshal(out.Bytes(), &doc) != nil || doc["backup_id"] != "20261130T180000Z" || !strings.Contains(doc["error"], "rollback FAILED") {
+		t.Fatalf("doc %s", out.String())
+	}
+}
+
+func TestApplyInterruptedBeforeBackup(t *testing.T) {
+	w := newWorld(t)
+	sig := make(chan os.Signal, 1)
+	sig <- os.Interrupt
+	var out, errb bytes.Buffer
+	env := Env{Home: w.f.Root, IsTTY: func() bool { return false }, CheckProc: func() error { return nil },
+		Now: func() time.Time { return w.now }, Proc: w.proc, Signals: sig}
+	code := Run([]string{w.from, w.to, "--apply", "--yes"}, strings.NewReader(""), &out, &errb, env)
+	if code != 1 || !strings.Contains(errb.String(), "interrupted") || !strings.Contains(errb.String(), "Nothing was changed") {
+		t.Fatalf("code=%d err=%s", code, errb.String())
+	}
+	if !exists(w.from) || exists(w.to) {
+		t.Fatal("changed")
+	}
+	var o2, e2 bytes.Buffer
+	failApply(&o2, &e2, false, fmt.Errorf("after copy_slugs: %w; rolled back from backup X", apply.ErrInterrupted), &apply.Result{BackupID: "X"}, "")
+	if !strings.Contains(e2.String(), "Interrupted; rolled back (backup X kept)") {
+		t.Fatalf("err %s", e2.String())
+	}
+}
+
+func TestApplyAndRestoreRefuseWhileLocked(t *testing.T) {
+	w := newWorld(t)
+	unlock, err := backup.Lock(w.f.Layout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, _, errs := w.run(w.from, w.to, "--apply", "--yes")
+	if code != 1 || !strings.Contains(errs, "another claude-mv") {
+		t.Fatalf("apply code=%d err=%s", code, errs)
+	}
+	unlock()
+	if code, _, e := w.run(w.from, w.to, "--apply", "--yes"); code != 0 {
+		t.Fatal(e)
+	}
+	unlock, err = backup.Lock(w.f.Layout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errs := w.run("restore"); code != 1 || !strings.Contains(errs, "another claude-mv") {
+		t.Fatalf("restore code=%d err=%s", code, errs)
+	}
+	unlock()
+	if code, _, e := w.run("restore"); code != 0 {
+		t.Fatal(e)
+	}
+	u, err := backup.Lock(w.f.Layout) // released after restore
+	if err != nil {
+		t.Fatal(err)
+	}
+	u()
+}
+
+func TestApplyRefusesSessionThatBecameLive(t *testing.T) {
+	w := newWorld(t)
+	w.f.AddRunRecord(100, "t0", "s1", w.from)
+	calls := 0
+	var out, errb bytes.Buffer
+	env := Env{Home: w.f.Root, IsTTY: func() bool { return false }, CheckProc: func() error { return nil },
+		Now: func() time.Time { return w.now },
+		// Dead while planning, live at apply time.
+		Proc: funcProc(func(int) (string, bool) { calls++; return "t0", calls > 1 })}
+	code := Run([]string{w.from, w.to, "--apply", "--yes"}, strings.NewReader(""), &out, &errb, env)
+	if code != 1 || !strings.Contains(errb.String(), "became live") || !strings.Contains(errb.String(), "separate terminal: claude-mv ") {
+		t.Fatalf("code=%d err=%s", code, errb.String())
+	}
+	if !exists(w.from) || exists(w.to) {
+		t.Fatal("changed")
+	}
+}
+
+type funcProc func(int) (string, bool)
+
+func (f funcProc) StartTime(pid int) (string, bool) { return f(pid) }
+
+func TestRestoreKeepsEditsAndForceFallback(t *testing.T) {
+	w := newWorld(t)
+	if code, _, e := w.run(w.from, w.to, "--apply", "--yes"); code != 0 {
+		t.Fatal(e)
+	}
+	h := w.f.Layout.HistoryPath()
+	fh, _ := os.OpenFile(h, os.O_APPEND|os.O_WRONLY, 0)
+	fh.WriteString(`{"display":"x","project":"/elsewhere","sessionId":"o"}` + "\n")
+	fh.Close()
+	cj, _ := os.ReadFile(w.f.Layout.ClaudeJSON)
+	w.f.WriteFile(w.f.Layout.ClaudeJSON, strings.Replace(string(cj), `"projects": {`, `"projects": {"/new/trust": {"hasTrustDialogAccepted": true},`, 1))
+	code, _, errs := w.run("restore")
+	if code != 0 || strings.Contains(errs, "WARNING") {
+		t.Fatalf("code=%d err=%s", code, errs)
+	}
+	hb, _ := os.ReadFile(h)
+	cb, _ := os.ReadFile(w.f.Layout.ClaudeJSON)
+	if !strings.Contains(string(hb), `"/elsewhere"`) || !strings.Contains(string(hb), `"project":"`+w.from+`"`) ||
+		!strings.Contains(string(cb), "/new/trust") || !strings.Contains(string(cb), `"`+w.from+`"`) || strings.Contains(string(cb), `"`+w.to+`"`) {
+		t.Fatalf("history %s\ncj %s", hb, cb)
+	}
+
+	// A second apply, then something rewrites history: plain restore refuses,
+	// --force byte-restores and says so.
+	w.now = w.now.Add(time.Minute)
+	if code, _, e := w.run(w.from, w.to, "--apply", "--yes"); code != 0 {
+		t.Fatal(e)
+	}
+	w.f.WriteFile(h, `{"project":"/compacted"}`+"\n")
+	code, _, errs = w.run("restore")
+	if code != 1 || !strings.Contains(errs, "history.jsonl") || !strings.Contains(errs, "--force") || !exists(w.to) {
+		t.Fatalf("code=%d err=%s", code, errs)
+	}
+	code, _, errs = w.run("restore", "--force")
+	if code != 0 || !strings.Contains(errs, "WARNING: restored byte-for-byte") || !exists(w.from) {
+		t.Fatalf("code=%d err=%s", code, errs)
+	}
+}
+
+func TestEmptyHomeNeedsExplicitPaths(t *testing.T) {
+	w := newWorld(t)
+	run := func(args ...string) (int, string) {
+		var out, errb bytes.Buffer
+		env := Env{IsTTY: func() bool { return false }, CheckProc: func() error { return nil }, Proc: w.proc, Now: func() time.Time { return w.now },
+			Cwd: func() (string, error) { return w.base, nil }}
+		return Run(args, strings.NewReader(""), &out, &errb, env), errb.String()
+	}
+	for _, args := range [][]string{{w.from, w.to}, {"restore"}, {"backups"}, {"list-sessions", w.from}, {w.from, w.to, "--claude-dir", w.f.Layout.ClaudeDir}} {
+		if code, errs := run(args...); code != 2 || !strings.Contains(errs, "home directory") {
+			t.Errorf("%v: code=%d err=%s", args, code, errs)
+		}
+	}
+	if code, errs := run(w.from, w.to, "--claude-dir", w.f.Layout.ClaudeDir, "--claude-json", w.f.Layout.ClaudeJSON); code != 0 {
+		t.Fatalf("explicit paths: code=%d err=%s", code, errs)
+	}
+	if code, errs := run("install-skill"); code != 1 || !strings.Contains(errs, "home directory") {
+		t.Fatalf("install-skill: code=%d err=%s", code, errs)
 	}
 }
