@@ -63,7 +63,7 @@ func TestRoundTripRestoresFilesAndRemovesCreated(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	b, err := Create(l, "20261130T174100Z", []string{a, d}, []string{c}, nil)
+	b, err := Create(l, "20261130T174100Z", []string{a, d}, []string{c}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +104,7 @@ func applied(t *testing.T) (claudestate.Layout, *Backup, string, string) {
 	a := filepath.Join(root, "a.json")
 	c := filepath.Join(root, "c.jsonl")
 	write(t, a, "orig-a")
-	b, err := Create(l, "20261130T174100Z", []string{a}, []string{c}, nil)
+	b, err := Create(l, "20261130T174100Z", []string{a}, []string{c}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +162,7 @@ func TestRestoreRenamesFolderBack(t *testing.T) {
 	l, root := layout(t)
 	from, to := filepath.Join(root, "from"), filepath.Join(root, "to")
 	write(t, filepath.Join(from, "x"), "x")
-	b, err := Create(l, "20261130T174100Z", nil, nil, &FolderMove{From: from, To: to})
+	b, err := Create(l, "20261130T174100Z", nil, nil, &FolderMove{From: from, To: to}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +184,7 @@ func TestRestoreFolderBackRefusesWhenOldExists(t *testing.T) {
 	l, root := layout(t)
 	from, to := filepath.Join(root, "from"), filepath.Join(root, "to")
 	write(t, filepath.Join(to, "x"), "x")
-	b, err := Create(l, "20261130T174100Z", nil, nil, &FolderMove{From: from, To: to})
+	b, err := Create(l, "20261130T174100Z", nil, nil, &FolderMove{From: from, To: to}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +221,7 @@ func TestIncompleteBackupSkippedAndRefused(t *testing.T) {
 func TestListNewestFirst(t *testing.T) {
 	l, _ := layout(t)
 	for _, id := range []string{"20260101T000000Z", "20261130T174100Z", "20260601T000000Z"} {
-		if _, err := Create(l, id, nil, nil, nil); err != nil {
+		if _, err := Create(l, id, nil, nil, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -236,10 +236,190 @@ func TestListNewestFirst(t *testing.T) {
 
 func TestCreateRejectsMissingExistingPathAndCleansUp(t *testing.T) {
 	l, root := layout(t)
-	if _, err := Create(l, "20261130T174100Z", []string{filepath.Join(root, "nope")}, nil, nil); err == nil {
+	if _, err := Create(l, "20261130T174100Z", []string{filepath.Join(root, "nope")}, nil, nil, nil); err == nil {
 		t.Fatal("expected error")
 	}
 	if exists(filepath.Join(l.BackupsDir(), "20261130T174100Z")) {
 		t.Fatal("partial backup left behind")
+	}
+}
+
+func TestRestoreWithoutAppliedStillRefusesModifiedWork(t *testing.T) {
+	l, root := layout(t)
+	a := filepath.Join(root, "a.json")
+	c := filepath.Join(root, "newdir", "c.jsonl")
+	write(t, a, "orig-a")
+	b, err := Create(l, "20261130T174100Z", []string{a}, []string{c}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// crashed apply: RecordApplied never ran; user later edited a and made c
+	write(t, a, "edited")
+	write(t, c, "new session")
+	err = Restore(l, b.ID, false)
+	var me *ModifiedSinceApplyError
+	if !errors.Is(err, ErrModifiedSinceApply) || !errors.As(err, &me) || len(me.Paths) != 2 {
+		t.Fatalf("err = %v", err)
+	}
+	if read(t, a) != "edited" || read(t, c) != "new session" {
+		t.Fatal("files touched despite refusal")
+	}
+	if err := Restore(l, b.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if read(t, a) != "orig-a" || exists(c) {
+		t.Fatal("force restore failed")
+	}
+}
+
+func TestRestoreWithoutAppliedUntouchedOrMissingIsFine(t *testing.T) {
+	l, root := layout(t)
+	a := filepath.Join(root, "a.json")
+	gone := filepath.Join(root, "gone.json")
+	write(t, a, "orig-a")
+	write(t, gone, "orig-g")
+	b, err := Create(l, "20261130T174100Z", []string{a, gone}, []string{filepath.Join(root, "c")}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(gone); err != nil {
+		t.Fatal(err)
+	}
+	if err := Restore(l, b.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if read(t, gone) != "orig-g" {
+		t.Fatal("gone not restored")
+	}
+}
+
+func TestManifestHashDescribesStoredCopy(t *testing.T) {
+	l, root := layout(t)
+	a := filepath.Join(root, "a.json")
+	d := filepath.Join(root, "d")
+	write(t, a, "some bytes")
+	write(t, filepath.Join(d, "f"), "ff")
+	b, err := Create(l, "20261130T174100Z", []string{a, d}, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range b.Manifest.Entries {
+		h, size, _, err := hashPath(copyOf(b.Dir, e.Path))
+		if err != nil || h != e.SHA256 || size != e.Size {
+			t.Fatalf("%s: entry %q/%d copy %q/%d err %v", e.Path, e.SHA256, e.Size, h, size, err)
+		}
+	}
+}
+
+func TestDedupeDropsDescendantsPastPrefixSibling(t *testing.T) {
+	in := []string{"/p/-Users-p-foo", "/p/-Users-p-foo-bar", "/p/-Users-p-foo/s.jsonl"}
+	got := dedupe(in)
+	if len(got) != 2 || got[0] != "/p/-Users-p-foo" || got[1] != "/p/-Users-p-foo-bar" {
+		t.Fatalf("got %v", got)
+	}
+	l, root := layout(t)
+	foo, bar := filepath.Join(root, "-Users-p-foo"), filepath.Join(root, "-Users-p-foo-bar")
+	write(t, filepath.Join(foo, "s.jsonl"), "s")
+	write(t, filepath.Join(bar, "t"), "t")
+	if _, err := Create(l, "20261130T174100Z", []string{foo, bar, filepath.Join(foo, "s.jsonl")}, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRestoreResumesAfterPartialRestore(t *testing.T) {
+	l, root := layout(t)
+	a, b2 := filepath.Join(root, "a"), filepath.Join(root, "b")
+	d := filepath.Join(root, "d")
+	c := filepath.Join(root, "c")
+	write(t, a, "orig-a")
+	write(t, b2, "orig-b")
+	write(t, filepath.Join(d, "f"), "orig-d")
+	bk, err := Create(l, "20261130T174100Z", []string{a, b2, d}, []string{c}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, a, "x")
+	write(t, b2, "y")
+	write(t, filepath.Join(d, "f"), "z")
+	write(t, c, "c")
+	if err := bk.RecordApplied(); err != nil {
+		t.Fatal(err)
+	}
+	// interrupted restore: c removed, a and d restored, b not yet
+	_ = os.Remove(c)
+	write(t, a, "orig-a")
+	write(t, filepath.Join(d, "f"), "orig-d")
+	if err := Restore(l, bk.ID, false); err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+	if read(t, b2) != "orig-b" || read(t, a) != "orig-a" || exists(c) {
+		t.Fatal("not fully restored")
+	}
+}
+
+func TestVolatileEntrySkippedInModifiedCheck(t *testing.T) {
+	l, root := layout(t)
+	cj := filepath.Join(root, ".claude.json")
+	a := filepath.Join(root, "a")
+	write(t, cj, "orig-cj")
+	write(t, a, "orig-a")
+	b, err := Create(l, "20261130T174100Z", []string{cj, a}, nil, nil, []string{cj})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vol := map[string]bool{}
+	for _, e := range b.Manifest.Entries {
+		vol[e.Path] = e.Volatile
+	}
+	if !vol[cj] || vol[a] {
+		t.Fatalf("volatile flags %v", vol)
+	}
+	write(t, cj, "claude rewrote")
+	write(t, a, "applied-a")
+	if err := b.RecordApplied(); err != nil {
+		t.Fatal(err)
+	}
+	write(t, cj, "claude rewrote again")
+	if err := Restore(l, b.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if read(t, cj) != "orig-cj" || read(t, a) != "orig-a" {
+		t.Fatal("not restored")
+	}
+	// non-volatile change still refuses
+	write(t, a, "applied-a")
+	if err := b.RecordApplied(); err != nil {
+		t.Fatal(err)
+	}
+	write(t, a, "user edit")
+	if err := Restore(l, b.ID, false); !errors.Is(err, ErrModifiedSinceApply) {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := Create(l, "20261130T174101Z", []string{a}, nil, nil, []string{cj}); err == nil {
+		t.Fatal("volatile path outside existing should error")
+	}
+}
+
+func TestRestoreRejectsTamperedManifestPaths(t *testing.T) {
+	l, root := layout(t)
+	a := filepath.Join(root, "a")
+	write(t, a, "a")
+	b, err := Create(l, "20261130T174100Z", []string{a}, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Manifest.Entries[0].Path = root + "/x/../a"
+	if err := b.writeManifest(); err != nil {
+		t.Fatal(err)
+	}
+	if err := Restore(l, b.ID, true); !errors.Is(err, ErrCorruptBackup) {
+		t.Fatalf("err = %v", err)
+	}
+	b.Manifest.Entries[0].Path = "relative/a"
+	if err := b.writeManifest(); err != nil {
+		t.Fatal(err)
+	}
+	if err := Restore(l, b.ID, true); !errors.Is(err, ErrCorruptBackup) {
+		t.Fatalf("err = %v", err)
 	}
 }

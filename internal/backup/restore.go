@@ -44,6 +44,14 @@ func Restore(l claudestate.Layout, id string, force bool) error {
 		return fmt.Errorf("backup %s is missing or incomplete: %w", id, err)
 	}
 	dir := filepath.Join(l.BackupsDir(), id)
+	for _, e := range m.Entries {
+		if !cleanAbs(e.Path) {
+			return fmt.Errorf("%w: bad path %q in manifest", ErrCorruptBackup, e.Path)
+		}
+	}
+	if mv := m.FolderMove; mv != nil && (!cleanAbs(mv.From) || !cleanAbs(mv.To)) {
+		return fmt.Errorf("%w: bad folder move in manifest", ErrCorruptBackup)
+	}
 
 	for _, e := range m.Entries {
 		if !e.Existed {
@@ -55,19 +63,10 @@ func Restore(l claudestate.Layout, id string, force bool) error {
 		}
 	}
 
-	if m.Applied && !force {
-		var changed []string
-		for _, e := range m.Entries {
-			cur, _, _, herr := hashPath(e.Path)
-			if herr != nil {
-				if !errors.Is(herr, fs.ErrNotExist) {
-					return fmt.Errorf("hash %s: %w", e.Path, herr)
-				}
-				cur = ""
-			}
-			if cur != e.AppliedSHA256 {
-				changed = append(changed, e.Path)
-			}
+	if !force {
+		changed, err := modifiedPaths(m)
+		if err != nil {
+			return err
 		}
 		if len(changed) > 0 {
 			return &ModifiedSinceApplyError{Paths: changed}
@@ -91,11 +90,17 @@ func Restore(l claudestate.Layout, id string, force bool) error {
 		if err := os.Rename(m.FolderMove.To, m.FolderMove.From); err != nil {
 			return fmt.Errorf("rename folder back: %w", err)
 		}
+		if err := syncParents(m.FolderMove.To, m.FolderMove.From); err != nil {
+			return err
+		}
 	}
 	for _, e := range m.Entries {
 		if !e.Existed {
 			if err := os.RemoveAll(e.Path); err != nil {
 				return fmt.Errorf("remove %s: %w", e.Path, err)
+			}
+			if err := syncParents(e.Path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
 			}
 		}
 	}
@@ -107,6 +112,50 @@ func Restore(l claudestate.Layout, id string, force bool) error {
 		}
 	}
 	return nil
+}
+
+func cleanAbs(p string) bool { return filepath.IsAbs(p) && filepath.Clean(p) == p }
+
+func syncParents(paths ...string) error {
+	for _, p := range paths {
+		if err := syncDir(filepath.Dir(p)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// modifiedPaths lists entries whose current state is neither the baseline
+// (post-apply digest if Applied, else the pre-apply digest) nor already the
+// restored state: an existing entry equal to its pre-apply digest or a created
+// entry that is absent counts as unchanged, so resuming an interrupted Restore
+// works. Without Applied (a crashed apply), created paths that now exist and
+// existing paths that differ from the backup are reported; an existing path
+// that is missing is not (restoring it loses nothing). Volatile entries are skipped.
+func modifiedPaths(m *Manifest) ([]string, error) {
+	var changed []string
+	for _, e := range m.Entries {
+		if e.Volatile {
+			continue
+		}
+		cur, _, _, err := hashPath(e.Path)
+		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) {
+				return nil, fmt.Errorf("hash %s: %w", e.Path, err)
+			}
+			cur = ""
+		}
+		switch {
+		case e.Existed && cur == e.SHA256, !e.Existed && cur == "":
+			continue
+		case m.Applied && cur == e.AppliedSHA256:
+			continue
+		case !m.Applied && e.Existed && cur == "":
+			continue
+		}
+		changed = append(changed, e.Path)
+	}
+	return changed, nil
 }
 
 func pathExists(p string) bool {
@@ -135,12 +184,18 @@ func replace(src, dst string) error {
 	cur, err := os.Lstat(dst)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return os.Rename(tmp, dst)
+		if err := os.Rename(tmp, dst); err != nil {
+			return err
+		}
+		return syncDir(parent)
 	case err != nil:
 		return err
 	}
 	if nst, serr := os.Lstat(tmp); serr == nil && !cur.IsDir() && !nst.IsDir() {
-		return os.Rename(tmp, dst) // atomic replace of a non-directory
+		if err := os.Rename(tmp, dst); err != nil { // atomic replace of a non-directory
+			return err
+		}
+		return syncDir(parent)
 	}
 	old := filepath.Join(tmpDir, "old")
 	if err := os.Rename(dst, old); err != nil {
@@ -150,5 +205,5 @@ func replace(src, dst string) error {
 		_ = os.Rename(old, dst)
 		return err
 	}
-	return nil
+	return syncDir(parent)
 }

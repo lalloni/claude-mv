@@ -37,6 +37,10 @@ type Entry struct {
 	SHA256        string
 	AppliedSHA256 string
 	Dir           bool
+	// Volatile marks a path that live Claude windows rewrite constantly
+	// (~/.claude.json). Restore skips it in the modified-since-apply check
+	// (it would nearly always differ) but still restores its pre-apply content.
+	Volatile bool
 }
 
 // FolderMove records a project-folder rename performed by apply.
@@ -80,8 +84,9 @@ func copyOf(backupDir, path string) string {
 
 // Create snapshots every path in existing (file, directory tree or symlink)
 // under the backup directory, records the willCreate paths as not existing,
-// and writes the manifest last, atomically. On failure nothing is left behind.
-func Create(l claudestate.Layout, id string, existing, willCreate []string, move *FolderMove) (b *Backup, err error) {
+// and writes the manifest last, atomically. volatile lists paths among
+// existing that are flagged Entry.Volatile. On failure nothing is left behind.
+func Create(l claudestate.Layout, id string, existing, willCreate []string, move *FolderMove, volatile []string) (b *Backup, err error) {
 	if err := validID(id); err != nil {
 		return nil, err
 	}
@@ -123,18 +128,35 @@ func Create(l claudestate.Layout, id string, existing, willCreate []string, move
 	}
 
 	m := Manifest{ID: id, Created: time.Now().UTC(), FolderMove: move}
-	for _, p := range dedupe(existing) {
-		h, size, isDir, herr := hashPath(p)
-		if herr != nil {
-			return nil, fmt.Errorf("back up %s: %w", p, herr)
+	kept := dedupe(existing)
+	volSet := map[string]bool{}
+	for _, v := range volatile {
+		v = filepath.Clean(v)
+		if !contains(kept, v) {
+			return nil, fmt.Errorf("volatile path %s is not among the backed-up paths", v)
 		}
+		volSet[v] = true
+	}
+	for _, p := range kept {
 		if cerr := copyTree(p, copyOf(dir, p)); cerr != nil {
 			return nil, fmt.Errorf("back up %s: %w", p, cerr)
 		}
-		m.Entries = append(m.Entries, Entry{Path: p, Existed: true, Size: size, SHA256: h, Dir: isDir})
+		// Hash the stored copy, not the source: the source may change
+		// between reads, and the manifest must describe what was stored.
+		h, size, isDir, herr := hashPath(copyOf(dir, p))
+		if herr != nil {
+			return nil, fmt.Errorf("back up %s: %w", p, herr)
+		}
+		m.Entries = append(m.Entries, Entry{Path: p, Existed: true, Size: size, SHA256: h, Dir: isDir, Volatile: volSet[p]})
 	}
 	for _, p := range dedupe(creates) {
 		m.Entries = append(m.Entries, Entry{Path: p})
+	}
+	if err = syncTree(filepath.Join(dir, filesDirName)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	if err = syncDir(dir); err != nil {
+		return nil, err
 	}
 	b = &Backup{ID: id, Dir: dir, Manifest: m}
 	if err = b.writeManifest(); err != nil {
@@ -157,10 +179,16 @@ func dedupe(paths []string) []string {
 	sort.Strings(cl)
 	var out []string
 	for _, p := range cl {
-		if n := len(out); n > 0 && (out[n-1] == p || strings.HasPrefix(p, out[n-1]+string(filepath.Separator))) {
-			continue
+		covered := false
+		for _, k := range out {
+			if k == p || strings.HasPrefix(p, k+string(filepath.Separator)) {
+				covered = true
+				break
+			}
 		}
-		out = append(out, p)
+		if !covered {
+			out = append(out, p)
+		}
 	}
 	return out
 }
@@ -198,7 +226,45 @@ func (b *Backup) writeManifest() error {
 	if err != nil {
 		return err
 	}
-	return jsonedit.AtomicWriteFile(filepath.Join(b.Dir, manifestName), append(data, '\n'), 0o600)
+	if err := jsonedit.AtomicWriteFile(filepath.Join(b.Dir, manifestName), append(data, '\n'), 0o600); err != nil {
+		return err
+	}
+	return syncDir(b.Dir)
+}
+
+func contains(list []string, p string) bool {
+	for _, q := range list {
+		if q == p {
+			return true
+		}
+	}
+	return false
+}
+
+// syncDir fsyncs a directory so renames and creations inside it are durable.
+func syncDir(p string) error {
+	d, err := os.Open(p)
+	if err != nil {
+		return err
+	}
+	if err := d.Sync(); err != nil {
+		_ = d.Close()
+		return err
+	}
+	return d.Close()
+}
+
+// syncTree fsyncs every directory under root (including root).
+func syncTree(root string) error {
+	return filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return syncDir(p)
+		}
+		return nil
+	})
 }
 
 func readManifest(l claudestate.Layout, id string) (*Manifest, error) {
