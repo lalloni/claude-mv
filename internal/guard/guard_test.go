@@ -2,7 +2,9 @@ package guard_test
 
 import (
 	"os"
+	"strings"
 	"testing"
+	"time"
 
 	"claude-mv/internal/claudestate"
 	"claude-mv/internal/guard"
@@ -70,5 +72,30 @@ func TestSystemProcCurrentProcess(t *testing.T) {
 	}
 	if _, ok := guard.SystemProc().StartTime(2147483000); ok {
 		t.Fatal("unused pid should not be found")
+	}
+}
+
+func TestSystemProcIgnoresLocale(t *testing.T) {
+	t.Setenv("LC_ALL", "fr_FR.UTF-8")
+	t.Setenv("LANG", "fr_FR.UTF-8")
+	s, ok := guard.SystemProc().StartTime(os.Getpid())
+	if !ok {
+		t.Fatal("not found")
+	}
+	if _, err := time.Parse("Mon Jan _2 15:04:05 2006", strings.Join(strings.Fields(s), " ")); err != nil {
+		t.Fatalf("%q: %v", s, err)
+	}
+}
+
+func TestCheckAvailable(t *testing.T) {
+	if err := guard.CheckAvailable(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCheckAvailableMissingPS(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	if err := guard.CheckAvailable(); err == nil {
+		t.Fatal("expected error")
 	}
 }
