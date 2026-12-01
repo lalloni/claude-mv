@@ -64,6 +64,10 @@ type Manifest struct {
 	FolderMove *FolderMove
 	Mode       string
 	Applied    bool
+	// ClaudeJSON and History record what apply wrote to the shared files,
+	// so a restore can reverse exactly that (see RestoreWith).
+	ClaudeJSON *ClaudeJSONUndo `json:",omitempty"`
+	History    *HistoryUndo    `json:",omitempty"`
 }
 
 // Backup is a created backup.

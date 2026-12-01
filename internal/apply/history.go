@@ -1,173 +1,31 @@
 package apply
 
 import (
-	"bufio"
 	"bytes"
 	"crypto/sha256"
-	"errors"
+	"encoding/hex"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
-	"path/filepath"
-	"time"
 
+	"claude-mv/internal/backup"
 	"claude-mv/internal/jsonedit"
 )
 
-// maxCatchUps bounds how often a live rewrite re-reads a file that keeps
-// growing before giving up.
-const maxCatchUps = 5
+// Test seams (set only by tests): beforeCheck runs inside the live history
+// rewrite before each growth check; afterRename runs right after the
+// rewritten history replaced the file and can fail the step there.
+var (
+	beforeCheck func(path string)
+	afterRename func(path string) error
+)
 
-// beforeRename, when set (tests only), runs in liveRewrite after each pass
-// over the file and before its growth check.
-var beforeRename func(path string)
-
-// histWrite records what rewrite_history wrote, for verify and undo.
+// histWrite records what rewrite_history wrote, for verify.
 type histWrite struct {
-	wrote    bool
-	size     int64    // bytes written
-	sum      [32]byte // sha256 of the bytes written
-	src      lineStats
-	srcSize  int64
-	srcMtime time.Time
-	orig     map[int][]byte // original bytes of each changed line, by index
-}
-
-// liveResult describes a liveRewrite.
-type liveResult struct {
-	wrote    bool
-	consumed int64 // source bytes read
-	size     int64 // bytes written
-	sum      [32]byte
-	src      lineStats
-	srcMtime time.Time
-	changed  int
-}
-
-// liveRewrite rewrites path line by line through fn (given the 0-based line
-// index) for a file that other processes append to. After a pass it checks
-// the file's size: if it grew, the appended lines are processed too and the
-// check repeats (up to maxCatchUps times, then it fails); a partial last
-// line is held back until the file stops growing. Only then is the result
-// renamed over path. Nothing is written when no line changed. A shrinking or
-// replaced file is an error. The window between the last check and the
-// rename remains: an append landing exactly there is lost.
-func liveRewrite(path string, fn func(i int, line []byte) ([]byte, bool)) (res liveResult, err error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return res, err
-	}
-	defer f.Close()
-	st0, err := f.Stat()
-	if err != nil {
-		return res, err
-	}
-	res.srcMtime = st0.ModTime()
-	tmpf, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
-	if err != nil {
-		return res, err
-	}
-	tmp := tmpf.Name()
-	renamed := false
-	defer func() {
-		if !renamed {
-			_ = tmpf.Close()
-			_ = os.Remove(tmp)
-		}
-	}()
-	h := sha256.New()
-	bw := bufio.NewWriterSize(io.MultiWriter(tmpf, h), 1<<16)
-	br := bufio.NewReaderSize(f, 1<<16)
-	var pending []byte
-	i := 0
-	process := func(line []byte) error {
-		res.src.add(line)
-		out, ok := fn(i, line)
-		if ok {
-			res.changed++
-		}
-		i++
-		res.size += int64(len(out))
-		_, err := bw.Write(out)
-		return err
-	}
-	drain := func() error {
-		for {
-			chunk, rerr := br.ReadBytes('\n')
-			res.consumed += int64(len(chunk))
-			if len(pending) > 0 {
-				chunk = append(pending, chunk...)
-				pending = nil
-			}
-			if errors.Is(rerr, io.EOF) {
-				if len(chunk) > 0 {
-					pending = append([]byte{}, chunk...)
-				}
-				return nil
-			}
-			if rerr != nil {
-				return rerr
-			}
-			if err := process(chunk); err != nil {
-				return err
-			}
-		}
-	}
-	if err := drain(); err != nil {
-		return res, err
-	}
-	for tries := 0; ; tries++ {
-		if beforeRename != nil {
-			beforeRename(path)
-		}
-		st, err := os.Lstat(path)
-		if err != nil {
-			return res, err
-		}
-		if !os.SameFile(st, st0) {
-			return res, fmt.Errorf("%s was replaced while being rewritten", path)
-		}
-		if st.Size() < res.consumed {
-			return res, fmt.Errorf("%s shrank while being rewritten", path)
-		}
-		if st.Size() == res.consumed {
-			break
-		}
-		if tries == maxCatchUps {
-			return res, fmt.Errorf("%s kept growing while being rewritten; try again when Claude is idle", path)
-		}
-		if err := drain(); err != nil {
-			return res, err
-		}
-	}
-	if len(pending) > 0 {
-		if err := process(pending); err != nil {
-			return res, err
-		}
-	}
-	if res.changed == 0 {
-		return res, nil
-	}
-	if err := bw.Flush(); err != nil {
-		return res, err
-	}
-	copy(res.sum[:], h.Sum(nil))
-	if err := tmpf.Chmod(st0.Mode().Perm()); err != nil {
-		return res, err
-	}
-	if err := tmpf.Sync(); err != nil {
-		return res, err
-	}
-	if err := tmpf.Close(); err != nil {
-		return res, err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		return res, err
-	}
-	renamed = true
-	res.wrote = true
-	return res, syncDir(filepath.Dir(path))
+	wrote bool
+	size  int64    // bytes written
+	sum   [32]byte // sha256 of the bytes written
+	src   lineStats
 }
 
 // historyLine reports whether rewrite_history applies to line: every line in
@@ -180,31 +38,40 @@ func (a *applier) historyLine(line []byte) bool {
 	return ok && a.chosen[id]
 }
 
+// rewriteHistory rewrites the project field of history.jsonl while other
+// Claude windows may append to it. Just before the result replaces the file
+// the changed lines' original bytes are recorded in the backup manifest, so
+// both rollback and a later `restore` can reverse exactly those lines.
 func (a *applier) rewriteHistory() error {
 	if a.history == "" {
 		return nil
 	}
-	hw := histWrite{orig: map[int][]byte{}}
-	r, err := liveRewrite(a.history, func(i int, line []byte) ([]byte, bool) {
+	var src lineStats
+	var undo []backup.UndoLine
+	r, err := jsonedit.RewriteLive(a.history, func(i int, line []byte) ([]byte, bool) {
+		src.add(line)
 		if !a.historyLine(line) {
 			return line, false
 		}
 		out, ok := jsonedit.RewriteField(line, "project", a.rewrite)
 		if ok {
-			hw.orig[i] = append([]byte{}, line...)
+			undo = append(undo, backup.UndoLine{Index: i, Original: append([]byte{}, line...)})
 		}
 		return out, ok
+	}, jsonedit.LiveOptions{
+		BeforeCheck: beforeCheck,
+		BeforeRename: func(r jsonedit.LiveResult) error {
+			return a.b.RecordHistoryUndo(backup.HistoryUndo{
+				Path: a.history, Size: r.Size, SHA256: hex.EncodeToString(r.SHA256[:]), Lines: undo,
+			})
+		},
+		AfterRename: afterRename,
 	})
-	if err != nil {
-		return err
+	if r.Wrote { // even on a later error: verify and the counts must see it
+		a.hist = histWrite{wrote: true, size: r.Size, sum: r.SHA256, src: src}
+		a.res.HistoryRewrites = r.Changed
 	}
-	if !r.wrote {
-		return nil
-	}
-	hw.wrote, hw.size, hw.sum, hw.src, hw.srcSize, hw.srcMtime = true, r.size, r.sum, r.src, r.consumed, r.srcMtime
-	a.hist = hw
-	a.res.HistoryRewrites = r.changed
-	return nil
+	return err
 }
 
 // prefixMatches reports whether path starts with the size bytes whose
@@ -244,38 +111,4 @@ func (a *applier) verifyHistory() error {
 		return fmt.Errorf("%s: %d lines (%d not JSON) after rewrite, want %d (%d)", a.history, st.lines, st.invalid, a.hist.src.lines, a.hist.src.invalid)
 	}
 	return nil
-}
-
-// undoHistory reverses rewrite_history on the current file: the lines it
-// changed get their original bytes back and lines appended since are kept.
-// When nothing was appended the file is byte-identical to the original,
-// mtime included. If the file no longer starts with what apply wrote it is
-// left untouched and a note is returned.
-func (a *applier) undoHistory() string {
-	if !a.hist.wrote {
-		return ""
-	}
-	p := a.history
-	ok, _, err := prefixMatches(p, a.hist.size, a.hist.sum)
-	if errors.Is(err, fs.ErrNotExist) || (err == nil && !ok) {
-		return fmt.Sprintf("%s was rewritten by another program during the apply and was left as is; lines for %s may still name %s", p, a.p.From, a.p.To)
-	}
-	if err != nil {
-		return fmt.Sprintf("could not undo %s: %v", p, err)
-	}
-	r, err := liveRewrite(p, func(i int, line []byte) ([]byte, bool) {
-		if orig, ok := a.hist.orig[i]; ok {
-			return orig, true
-		}
-		return line, false
-	})
-	if err != nil {
-		return fmt.Sprintf("could not undo %s: %v", p, err)
-	}
-	if r.wrote && r.consumed == a.hist.size && r.size == a.hist.srcSize {
-		if err := os.Chtimes(p, a.hist.srcMtime, a.hist.srcMtime); err != nil {
-			return fmt.Sprintf("restored %s but not its mtime: %v", p, err)
-		}
-	}
-	return ""
 }

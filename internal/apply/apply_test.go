@@ -16,6 +16,7 @@ import (
 
 	"claude-mv/internal/apply"
 	"claude-mv/internal/backup"
+	"claude-mv/internal/claudestate"
 	"claude-mv/internal/claudestate/testfixture"
 	"claude-mv/internal/plan"
 	"claude-mv/internal/slug"
@@ -299,7 +300,7 @@ func TestApplyDirMovesFolderAndRewritesAllState(t *testing.T) {
 	oldMain := snapshot(t, w.slugDir(w.from))
 	sib := snapshot(t, w.slugDir(w.sibling))
 
-	res, err := apply.Apply(p, w.f.Layout, apply.Faults{}, now)
+	res, err := applyT(p, w.f.Layout, apply.Faults{}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -378,7 +379,7 @@ func TestApplyNoMvLeavesFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := dirPlan(t, w, true)
-	res, err := apply.Apply(p, w.f.Layout, apply.Faults{}, now)
+	res, err := applyT(p, w.f.Layout, apply.Faults{}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -395,7 +396,7 @@ func TestApplyKeepsOldSlugDirInBackup(t *testing.T) {
 	w := newDirWorld(t)
 	p := dirPlan(t, w, false)
 	before := snapshot(t, w.slugDir(w.from))
-	res, err := apply.Apply(p, w.f.Layout, apply.Faults{}, now)
+	res, err := applyT(p, w.f.Layout, apply.Faults{}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -437,7 +438,7 @@ func TestApplySessionModeMovesOnlyChosen(t *testing.T) {
 	cj := readFile(t, w.f.Layout.ClaudeJSON)
 	src, dst := w.slugDir(w.from), w.slugDir(w.to)
 
-	res, err := apply.Apply(p, w.f.Layout, apply.Faults{}, now)
+	res, err := applyT(p, w.f.Layout, apply.Faults{}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -477,10 +478,10 @@ func TestApplyRefusesBlockedPlan(t *testing.T) {
 	p := dirPlan(t, w, false)
 	p.Blocked = append(p.Blocked, plan.Blocked{Code: plan.CodeConflict, Detail: "x"})
 	before := snapshot(t, w.base)
-	if _, err := apply.Apply(p, w.f.Layout, apply.Faults{}, now); err == nil || !strings.Contains(err.Error(), "blocked") {
+	if _, err := applyT(p, w.f.Layout, apply.Faults{}, now); err == nil || !strings.Contains(err.Error(), "blocked") {
 		t.Fatalf("err %v", err)
 	}
-	if _, err := apply.Apply(nil, w.f.Layout, apply.Faults{}, now); err == nil {
+	if _, err := applyT(nil, w.f.Layout, apply.Faults{}, now); err == nil {
 		t.Fatal("nil plan accepted")
 	}
 	sameTree(t, before, snapshot(t, w.base))
@@ -495,7 +496,7 @@ func TestApplyAbortsWhenClaudeJSONChanged(t *testing.T) {
 		p := dirPlan(t, w, false)
 		w.f.SetClaudeJSON(w.from, w.sub, w.sibling, "/other")
 		before := snapshot(t, w.base)
-		_, err := apply.Apply(p, w.f.Layout, apply.Faults{}, now)
+		_, err := applyT(p, w.f.Layout, apply.Faults{}, now)
 		if !errors.Is(err, apply.ErrClaudeJSONChanged) {
 			t.Fatalf("err %v", err)
 		}
@@ -511,7 +512,7 @@ func TestApplyAbortsWhenClaudeJSONChanged(t *testing.T) {
 			}
 			return nil
 		}
-		_, err := apply.Apply(p, w.f.Layout, apply.Faults{After: hook}, now)
+		_, err := applyT(p, w.f.Layout, apply.Faults{After: hook}, now)
 		if !errors.Is(err, apply.ErrClaudeJSONChanged) || !strings.Contains(err.Error(), "rolled back") {
 			t.Fatalf("err %v", err)
 		}
@@ -545,7 +546,7 @@ func TestRollbackClaudeJSONLogically(t *testing.T) {
 		p := dirPlan(t, w, false)
 		before := snapshot(t, w.base)
 		var edited string
-		_, err := apply.Apply(p, w.f.Layout, failAt("rewrite_history", "copy_slugs", func() {
+		_, err := applyT(p, w.f.Layout, failAt("rewrite_history", "copy_slugs", func() {
 			w.f.SetClaudeJSON(w.from, w.sub, w.sibling, "/concurrent")
 			edited = readFile(t, w.f.Layout.ClaudeJSON)
 		}), now)
@@ -559,7 +560,7 @@ func TestRollbackClaudeJSONLogically(t *testing.T) {
 		w := newDirWorld(t)
 		p := dirPlan(t, w, false)
 		before := snapshot(t, w.base)
-		_, err := apply.Apply(p, w.f.Layout, failAt("rename_folder", "", nil), now)
+		_, err := applyT(p, w.f.Layout, failAt("rename_folder", "", nil), now)
 		if err == nil || !strings.Contains(err.Error(), "rolled back") {
 			t.Fatalf("err %v", err)
 		}
@@ -570,7 +571,7 @@ func TestRollbackClaudeJSONLogically(t *testing.T) {
 		p := dirPlan(t, w, false)
 		orig := readFile(t, w.f.Layout.ClaudeJSON)
 		before := snapshot(t, w.base)
-		_, err := apply.Apply(p, w.f.Layout, failAt("rename_folder", "rewrite_claude_json", func() {
+		_, err := applyT(p, w.f.Layout, failAt("rename_folder", "rewrite_claude_json", func() {
 			cur := readFile(t, w.f.Layout.ClaudeJSON)
 			w.f.WriteFile(w.f.Layout.ClaudeJSON, strings.Replace(cur, `"numStartups": 1`, `"numStartups": 2`, 1))
 		}), now)
@@ -586,7 +587,7 @@ func TestRollbackClaudeJSONLogically(t *testing.T) {
 		p := dirPlan(t, w, false)
 		before := snapshot(t, w.base)
 		var edited string
-		_, err := apply.Apply(p, w.f.Layout, failAt("rename_folder", "rewrite_claude_json", func() {
+		_, err := applyT(p, w.f.Layout, failAt("rename_folder", "rewrite_claude_json", func() {
 			// Claude re-created the FROM key next to the moved one.
 			w.f.SetClaudeJSON(w.to, filepath.Join(w.to, "sub"), w.sibling, w.from)
 			edited = readFile(t, w.f.Layout.ClaudeJSON)
@@ -630,7 +631,7 @@ func TestHistoryConcurrentAppendSurvivesApply(t *testing.T) {
 			appendFile(t, h, `,"sessionId":"late2"}`+"\n"+historyLine("/elsewhere2", "late3"))
 		}
 	})()
-	res, err := apply.Apply(p, w.f.Layout, apply.Faults{}, now)
+	res, err := applyT(p, w.f.Layout, apply.Faults{}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -651,7 +652,7 @@ func TestHistoryThatKeepsGrowingRollsBack(t *testing.T) {
 		appended.WriteString(l)
 		appendFile(t, h, l)
 	})()
-	_, err := apply.Apply(p, w.f.Layout, apply.Faults{}, now)
+	_, err := applyT(p, w.f.Layout, apply.Faults{}, now)
 	if err == nil || !strings.Contains(err.Error(), "kept growing") || !strings.Contains(err.Error(), "rolled back") {
 		t.Fatalf("err %v", err)
 	}
@@ -667,7 +668,7 @@ func TestHistoryRollbackKeepsConcurrentAppends(t *testing.T) {
 			before := snapshot(t, w.base)
 			orig := readFile(t, h)
 			late := historyLine(w.from, "s1") + historyLine(w.to, "late")
-			_, err := apply.Apply(p, w.f.Layout, failAt("rewrite_run_records", "rewrite_run_records", func() {
+			_, err := applyT(p, w.f.Layout, failAt("rewrite_run_records", "rewrite_run_records", func() {
 				appendFile(t, h, late)
 			}), now)
 			if err == nil || !strings.Contains(err.Error(), "rolled back") || strings.Contains(err.Error(), "note:") {
@@ -684,7 +685,7 @@ func TestHistoryRewrittenByOtherProgramLeftWithNote(t *testing.T) {
 	w := newDirWorld(t)
 	p := dirPlan(t, w, false)
 	h := w.f.Layout.HistoryPath()
-	_, err := apply.Apply(p, w.f.Layout, failAt("rewrite_run_records", "rewrite_run_records", func() {
+	_, err := applyT(p, w.f.Layout, failAt("rewrite_run_records", "rewrite_run_records", func() {
 		w.f.WriteFile(h, historyLine("/compacted", "x"))
 	}), now)
 	if err == nil || !strings.Contains(err.Error(), "left as is") {
@@ -706,11 +707,11 @@ func TestApplySymlinkedHistory(t *testing.T) {
 	}
 	p := dirPlan(t, w, false)
 	before := snapshot(t, w.base)
-	if _, err := apply.Apply(p, w.f.Layout, failAt("verify", "", nil), now); err == nil {
+	if _, err := applyT(p, w.f.Layout, failAt("verify", "", nil), now); err == nil {
 		t.Fatal("expected failure")
 	}
 	sameTree(t, before, snapshot(t, w.base))
-	if _, err := apply.Apply(p, w.f.Layout, apply.Faults{}, now.Add(time.Second)); err != nil {
+	if _, err := applyT(p, w.f.Layout, apply.Faults{}, now.Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	if l, err := os.Readlink(h); err != nil || l != real {
@@ -738,7 +739,7 @@ func TestClaudeJSONUnknownFieldsRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := dirPlan(t, w, false)
-	if _, err := apply.Apply(p, w.f.Layout, apply.Faults{}, now); err != nil {
+	if _, err := applyT(p, w.f.Layout, apply.Faults{}, now); err != nil {
 		t.Fatal(err)
 	}
 	want := strings.Replace(doc, `"`+w.from+`"`, `"`+w.to+`"`, 1)
@@ -756,7 +757,7 @@ func TestStepsRunInOrder(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			w, p := modeWorld(t, mode)
 			var seen []string
-			_, err := apply.Apply(p, w.f.Layout, apply.Faults{After: func(s string) error { seen = append(seen, s); return nil }}, now)
+			_, err := applyT(p, w.f.Layout, apply.Faults{After: func(s string) error { seen = append(seen, s); return nil }}, now)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -819,7 +820,7 @@ func TestCrashAfterEveryStepIsRecoverable(t *testing.T) {
 						}
 						return nil
 					}
-					res, err := apply.Apply(p, w.f.Layout, apply.Faults{After: hook, Crash: hard}, now)
+					res, err := applyT(p, w.f.Layout, apply.Faults{After: hook, Crash: hard}, now)
 					if !fired || !errors.Is(err, boom) {
 						t.Fatalf("fired=%v err=%v", fired, err)
 					}
@@ -849,7 +850,7 @@ func TestRestoreAfterSuccessfulApplyReturnsOriginalTree(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			w, p := modeWorld(t, mode)
 			before := snapshot(t, w.base)
-			res, err := apply.Apply(p, w.f.Layout, apply.Faults{}, now)
+			res, err := applyT(p, w.f.Layout, apply.Faults{}, now)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -878,7 +879,7 @@ func TestVerifyFailureRenamesFolderBack(t *testing.T) {
 		}
 		return nil
 	}
-	_, err := apply.Apply(p, w.f.Layout, apply.Faults{After: hook}, now)
+	_, err := applyT(p, w.f.Layout, apply.Faults{After: hook}, now)
 	if err == nil || !strings.Contains(err.Error(), "verify") || !strings.Contains(err.Error(), "rolled back") {
 		t.Fatalf("err %v", err)
 	}
@@ -893,7 +894,7 @@ func TestApplyReportsBackupIDCollision(t *testing.T) {
 	p := dirPlan(t, w, false)
 	mkdir(t, filepath.Join(w.f.Layout.BackupsDir(), backup.NewID(now)))
 	before := snapshot(t, w.base)
-	_, err := apply.Apply(p, w.f.Layout, apply.Faults{}, now)
+	_, err := applyT(p, w.f.Layout, apply.Faults{}, now)
 	if err == nil || !strings.Contains(err.Error(), "already exists") {
 		t.Fatalf("err %v", err)
 	}
@@ -947,7 +948,7 @@ func TestApplyCaseOnlyRename(t *testing.T) {
 	before := snapshot(t, base)
 
 	for i, step := range []string{"copy_slugs", "rename_folder", "verify"} {
-		_, err := apply.Apply(p, f.Layout, apply.Faults{After: func(s string) error {
+		_, err := applyT(p, f.Layout, apply.Faults{After: func(s string) error {
 			if s == step {
 				return errors.New("boom")
 			}
@@ -959,7 +960,7 @@ func TestApplyCaseOnlyRename(t *testing.T) {
 		sameTree(t, before, snapshot(t, base))
 	}
 
-	res, err := apply.Apply(p, f.Layout, apply.Faults{}, now)
+	res, err := applyT(p, f.Layout, apply.Faults{}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -974,4 +975,238 @@ func TestApplyCaseOnlyRename(t *testing.T) {
 		t.Fatal(err)
 	}
 	sameTree(t, before, snapshot(t, base))
+}
+
+// applyT runs ApplyWith with a process table where nothing is alive.
+func applyT(p *plan.Plan, l claudestate.Layout, f apply.Faults, at time.Time) (*apply.Result, error) {
+	return apply.ApplyWith(p, l, apply.Options{Faults: f, Now: at, Proc: deadProc{}})
+}
+
+type liveProc map[int]string
+
+func (p liveProc) StartTime(pid int) (string, bool) { s, ok := p[pid]; return s, ok }
+
+func TestHistorySyncFailureAfterRenameRollsBackHistory(t *testing.T) {
+	w := newDirWorld(t)
+	p := dirPlan(t, w, false)
+	before := snapshot(t, w.base)
+	defer apply.SetAfterHistoryRename(func(string) error { return errors.New("fsync failed") })()
+	_, err := applyT(p, w.f.Layout, apply.Faults{}, now)
+	if err == nil || !strings.Contains(err.Error(), "fsync failed") || !strings.Contains(err.Error(), "rolled back") || strings.Contains(err.Error(), "note:") {
+		t.Fatalf("err %v", err)
+	}
+	sameTree(t, before, snapshot(t, w.base)) // history reversed too
+}
+
+func TestApplyRefusesSessionLiveAtApplyTime(t *testing.T) {
+	t.Run("dir", func(t *testing.T) {
+		w := newDirWorld(t)
+		p := dirPlan(t, w, false) // planned while nothing was live
+		before := snapshot(t, w.base)
+		_, err := apply.ApplyWith(p, w.f.Layout, apply.Options{Now: now, Proc: liveProc{102: "t"}})
+		var le *apply.LiveSessionError
+		if !errors.As(err, &le) || len(le.Sessions) != 1 || le.Sessions[0].SessionID != "s3" || !strings.Contains(err.Error(), "pid 102") {
+			t.Fatalf("err %v", err)
+		}
+		sameTree(t, before, snapshot(t, w.base))
+		if ms, _ := backup.List(w.f.Layout); len(ms) != 0 {
+			t.Fatal("backup taken")
+		}
+		// A live session outside FROM does not matter.
+		if _, err := apply.ApplyWith(p, w.f.Layout, apply.Options{Now: now, Proc: liveProc{101: "t"}}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("session", func(t *testing.T) {
+		w := newSessionWorld(t)
+		p := sessionPlan(t, w, "s1", "s2")
+		if _, err := apply.ApplyWith(p, w.f.Layout, apply.Options{Now: now, Proc: liveProc{200: "t"}}); !errors.As(err, new(*apply.LiveSessionError)) {
+			t.Fatalf("err %v", err)
+		}
+		// s3 (pid 201) is not chosen: not blocking.
+		if _, err := apply.ApplyWith(p, w.f.Layout, apply.Options{Now: now, Proc: liveProc{201: "t"}}); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestApplyRefusesNewDescendantSinceThePlan(t *testing.T) {
+	w := newDirWorld(t)
+	p := dirPlan(t, w, false)
+	late := filepath.Join(w.from, "late")
+	mkdir(t, late)
+	w.f.AddProject(late, "s7")
+	before := snapshot(t, w.base)
+	_, err := applyT(p, w.f.Layout, apply.Faults{}, now)
+	if !errors.Is(err, apply.ErrStateChanged) || !strings.Contains(err.Error(), slug.Slug(late)) {
+		t.Fatalf("err %v", err)
+	}
+	sameTree(t, before, snapshot(t, w.base))
+}
+
+func TestInterruptBetweenEveryStepRollsBack(t *testing.T) {
+	for _, mode := range []string{"dir", "session"} {
+		for i, step := range allSteps {
+			t.Run(mode+"/"+step, func(t *testing.T) {
+				t.Parallel()
+				w, p := modeWorld(t, mode)
+				before := snapshot(t, w.base)
+				sig := make(chan os.Signal, 1)
+				hook := func(s string) error {
+					if s == step {
+						sig <- os.Interrupt
+					}
+					return nil
+				}
+				res, err := apply.ApplyWith(p, w.f.Layout, apply.Options{Faults: apply.Faults{After: hook}, Now: now, Proc: deadProc{}, Signals: sig})
+				if i == len(allSteps)-1 {
+					if err != nil {
+						t.Fatalf("interrupt after the last step: %v", err)
+					}
+					return
+				}
+				if !errors.Is(err, apply.ErrInterrupted) || !strings.Contains(err.Error(), "rolled back") || res == nil || res.BackupID == "" {
+					t.Fatalf("err %v res %+v", err, res)
+				}
+				sameTree(t, before, snapshot(t, w.base))
+			})
+		}
+	}
+	t.Run("before the backup", func(t *testing.T) {
+		w, p := modeWorld(t, "dir")
+		before := snapshot(t, w.base)
+		sig := make(chan os.Signal, 1)
+		sig <- os.Interrupt
+		res, err := apply.ApplyWith(p, w.f.Layout, apply.Options{Now: now, Proc: deadProc{}, Signals: sig})
+		if !errors.Is(err, apply.ErrInterrupted) || res != nil {
+			t.Fatalf("err %v res %+v", err, res)
+		}
+		sameTree(t, before, snapshot(t, w.base))
+	})
+}
+
+func TestApplyHoldsTheLock(t *testing.T) {
+	w := newDirWorld(t)
+	p := dirPlan(t, w, false)
+	unlock, err := backup.Lock(w.f.Layout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := applyT(p, w.f.Layout, apply.Faults{}, now); !errors.Is(err, backup.ErrLocked) {
+		t.Fatalf("err %v", err)
+	}
+	unlock()
+	locked := false
+	hook := func(s string) error {
+		if s == "copy_slugs" {
+			if _, err := backup.Lock(w.f.Layout); errors.Is(err, backup.ErrLocked) {
+				locked = true
+			}
+			return errors.New("fail")
+		}
+		return nil
+	}
+	if _, err := applyT(p, w.f.Layout, apply.Faults{After: hook}, now); err == nil || !locked {
+		t.Fatalf("err %v locked during apply %v", err, locked)
+	}
+	// Released after a failure and after a success.
+	u, err := backup.Lock(w.f.Layout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u()
+	if _, err := applyT(p, w.f.Layout, apply.Faults{}, now.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	u, err = backup.Lock(w.f.Layout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u()
+}
+
+func TestRollbackFailureIsTyped(t *testing.T) {
+	w := newDirWorld(t)
+	p := dirPlan(t, w, false)
+	hook := func(s string) error {
+		if s == "rename_folder" {
+			mkdir(t, w.from) // something re-created FROM: the folder cannot go back
+			return apply.ErrClaudeJSONChanged
+		}
+		return nil
+	}
+	res, err := applyT(p, w.f.Layout, apply.Faults{After: hook}, now)
+	var rb *apply.RollbackError
+	if !errors.As(err, &rb) || rb.BackupID != res.BackupID || !errors.Is(err, apply.ErrClaudeJSONChanged) {
+		t.Fatalf("err %v", err)
+	}
+	if !strings.Contains(err.Error(), "rollback FAILED") || !strings.Contains(err.Error(), "claude-mv restore "+res.BackupID+" --force") {
+		t.Fatalf("message %v", err)
+	}
+}
+
+func TestRollbackNoteCarriesRemedy(t *testing.T) {
+	w := newDirWorld(t)
+	p := dirPlan(t, w, false)
+	h := w.f.Layout.HistoryPath()
+	res, err := applyT(p, w.f.Layout, failAt("rewrite_run_records", "rewrite_run_records", func() {
+		w.f.WriteFile(h, historyLine("/compacted", "x"))
+	}), now)
+	if err == nil || !strings.Contains(err.Error(), "left as is") || !strings.Contains(err.Error(), "review, then `claude-mv restore "+res.BackupID+" --force`") {
+		t.Fatalf("err %v", err)
+	}
+}
+
+func TestUserRestoreAfterApplyKeepsUnrelatedEdits(t *testing.T) {
+	w := newDirWorld(t)
+	p := dirPlan(t, w, false)
+	histBefore := readFile(t, w.f.Layout.HistoryPath())
+	cjBefore := readFile(t, w.f.Layout.ClaudeJSON)
+	before := snapshot(t, w.base)
+	res, err := applyT(p, w.f.Layout, apply.Faults{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Normal Claude activity after the move.
+	late := historyLine("/other/project", "o1")
+	appendFile(t, w.f.Layout.HistoryPath(), late)
+	cj := readFile(t, w.f.Layout.ClaudeJSON)
+	cj = strings.Replace(cj, `"numStartups": 1`, `"numStartups": 1, "newField": "x"`, 1)
+	cj = strings.Replace(cj, `"projects": {`, `"projects": {"/other/project": {"mcpServers": {"m": {}}},`, 1)
+	w.f.WriteFile(w.f.Layout.ClaudeJSON, cj)
+
+	if err := backup.Restore(w.f.Layout, res.BackupID, false); err != nil { // no --force needed
+		t.Fatal(err)
+	}
+	eq(t, "history", readFile(t, w.f.Layout.HistoryPath()), histBefore+late)
+	wantCJ := strings.Replace(cjBefore, `"numStartups": 1`, `"numStartups": 1, "newField": "x"`, 1)
+	wantCJ = strings.Replace(wantCJ, `"projects": {`, `"projects": {"/other/project": {"mcpServers": {"m": {}}},`, 1)
+	eq(t, ".claude.json", readFile(t, w.f.Layout.ClaudeJSON), wantCJ)
+	sameTreeExcept(t, before, snapshot(t, w.base), ".claude/history.jsonl", ".claude.json")
+}
+
+func TestUserRestoreWhenHistoryPrefixChanged(t *testing.T) {
+	w := newDirWorld(t)
+	p := dirPlan(t, w, false)
+	before := snapshot(t, w.base)
+	res, err := applyT(p, w.f.Layout, apply.Faults{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.f.WriteFile(w.f.Layout.HistoryPath(), historyLine("/compacted", "x"))
+	if err := backup.Restore(w.f.Layout, res.BackupID, false); !errors.Is(err, backup.ErrSharedUndo) || !strings.Contains(err.Error(), "history.jsonl") {
+		t.Fatalf("err %v", err)
+	}
+	if !exists(w.to) {
+		t.Fatal("refused restore changed something")
+	}
+	rep, err := backup.RestoreWith(w.f.Layout, res.BackupID, backup.RestoreOptions{Force: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.ByteRestored) != 1 || !strings.Contains(rep.ByteRestored[0], "history.jsonl") {
+		t.Fatalf("report %+v", rep)
+	}
+	sameTreeExcept(t, before, snapshot(t, w.base), ".claude/history.jsonl")
+	eq(t, "history", fieldValues(t, w.f.Layout.HistoryPath(), "project")[0], w.from)
 }

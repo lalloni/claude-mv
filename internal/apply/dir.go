@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"claude-mv/internal/backup"
+	"claude-mv/internal/claudestate"
 )
 
 // slugCopy copies one source slug dir to its destination. When both names
@@ -26,6 +27,9 @@ type slugCopy struct {
 // disk still matches the plan.
 func (a *applier) prepareDir() error {
 	projects := a.l.ProjectsDir()
+	if err := a.checkAffected(); err != nil {
+		return err
+	}
 	for _, pr := range a.p.Pairs {
 		sc := slugCopy{src: filepath.Join(projects, pr.FromSlug), dst: filepath.Join(projects, pr.ToSlug)}
 		if st, err := os.Lstat(sc.src); err != nil || !st.IsDir() {
@@ -80,6 +84,29 @@ func (a *applier) prepareDir() error {
 			return fmt.Errorf("TO %s already exists; re-run to plan again", to)
 		}
 		a.move = &backup.FolderMove{From: from, To: to}
+	}
+	return nil
+}
+
+// checkAffected refuses when the project dirs belonging to FROM differ from
+// the plan's pairs (for example a new descendant appeared since the plan).
+func (a *applier) checkAffected() error {
+	dirs, err := claudestate.FindAffected(a.l, a.p.From)
+	if err != nil {
+		return err
+	}
+	want := map[string]bool{}
+	for _, pr := range a.p.Pairs {
+		want[pr.FromSlug] = true
+	}
+	for _, d := range dirs {
+		if !want[d.Slug] {
+			return fmt.Errorf("%w: new project dir %s", ErrStateChanged, d.Dir)
+		}
+		delete(want, d.Slug)
+	}
+	for s := range want {
+		return fmt.Errorf("%w: project dir %s is gone", ErrStateChanged, filepath.Join(a.l.ProjectsDir(), s))
 	}
 	return nil
 }
@@ -177,6 +204,9 @@ func (a *applier) copyTree(src, dst string) ([]written, error) {
 				return err
 			}
 		case mode.IsRegular():
+			if a.interrupted() {
+				return ErrInterrupted
+			}
 			n, w, err := a.copyFile(p, target, mode.Perm(), info.ModTime())
 			if err != nil {
 				return err

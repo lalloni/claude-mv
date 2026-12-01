@@ -383,8 +383,10 @@ func TestVolatileEntrySkippedInModifiedCheck(t *testing.T) {
 	if err := Restore(l, b.ID, false); err != nil {
 		t.Fatal(err)
 	}
-	if read(t, cj) != "orig-cj" || read(t, a) != "orig-a" {
-		t.Fatal("not restored")
+	// A volatile file without an undo record was never written by apply:
+	// restore leaves it alone instead of silently reverting other edits.
+	if read(t, cj) != "claude rewrote again" || read(t, a) != "orig-a" {
+		t.Fatal("wrong restore")
 	}
 	// non-volatile change still refuses
 	write(t, a, "applied-a")

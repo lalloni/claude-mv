@@ -29,35 +29,76 @@ func (e *ModifiedSinceApplyError) Error() string {
 // Is makes errors.Is(err, ErrModifiedSinceApply) work.
 func (e *ModifiedSinceApplyError) Is(target error) bool { return target == ErrModifiedSinceApply }
 
-// Restore undoes the apply recorded by backup id. Everything that can fail
-// is checked before the first change: the manifest exists, every backed-up
-// copy matches its digest, nothing was modified since apply (unless force),
-// and the folder move can be reversed. Then the folder is renamed back,
-// created paths are removed and backed-up paths are put back via a temp
-// copy and rename. Restore puts every path back byte-for-byte; see
-// RestoreSkipping for leaving shared files to the caller.
+// RestoreOptions tune RestoreWith.
+type RestoreOptions struct {
+	// Force skips the modified-since-apply check and, for a shared file
+	// whose logical undo is impossible, restores it byte-for-byte from the
+	// backup (reported in RestoreReport.ByteRestored).
+	Force bool
+	// Skip lists paths to leave exactly as they are: not checked, not
+	// deleted, not restored.
+	Skip []string
+	// KeepShared leaves a shared file whose logical undo is impossible as
+	// it is (reported in RestoreReport.Notes) instead of refusing or, under
+	// Force, byte-restoring it. Apply's in-process rollback sets it.
+	KeepShared bool
+}
+
+// RestoreReport tells what RestoreWith did with the shared files.
+type RestoreReport struct {
+	Notes        []string // shared files left as they are, and why
+	ByteRestored []string // shared files byte-restored under Force, and why
+}
+
+// Restore is RestoreWith with only Force set, discarding the report. Callers
+// that use force should call RestoreWith to learn about byte-restored files.
 func Restore(l claudestate.Layout, id string, force bool) error {
 	return RestoreSkipping(l, id, force, nil)
 }
 
-// RestoreSkipping is Restore except that entries whose path is in skip are
-// left exactly as they are: not checked for modification, not deleted and
-// not restored. Apply uses it to undo files that other programs write
-// concurrently (history.jsonl, ~/.claude.json) logically instead of by bytes.
-// A user-run restore (Restore) after a killed apply still restores those
-// files byte-for-byte, dropping concurrent changes made to them since.
+// RestoreSkipping is RestoreWith with Force and Skip set, discarding the
+// report.
 func RestoreSkipping(l claudestate.Layout, id string, force bool, skip []string) error {
+	_, err := RestoreWith(l, id, RestoreOptions{Force: force, Skip: skip})
+	return err
+}
+
+// RestoreWith undoes the apply recorded by backup id. Everything that can
+// fail is checked before the first change: the manifest exists, every
+// backed-up copy matches its digest, nothing was modified since apply
+// (unless Force), the shared files can be undone, and the folder move can
+// be reversed. Then the folder is renamed back, created paths are removed
+// and backed-up paths are put back via a temp copy and rename.
+//
+// The shared files (volatile entries: ~/.claude.json, history.jsonl) are
+// undone logically on their current content instead: only the keys or
+// lines apply changed are reversed, so edits made since by other Claude
+// windows survive. A shared file apply never wrote is left alone. If the
+// logical undo is impossible (the file was rewritten, keys are ambiguous)
+// RestoreWith refuses with *SharedUndoError, unless Force (byte-restore,
+// reported) or KeepShared (left as is, reported).
+func RestoreWith(l claudestate.Layout, id string, o RestoreOptions) (*RestoreReport, error) {
+	rep, err := restoreWith(l, id, o)
+	if rep == nil {
+		rep = &RestoreReport{}
+	}
+	return rep, err
+}
+
+func restoreWith(l claudestate.Layout, id string, o RestoreOptions) (*RestoreReport, error) {
+	force, skip := o.Force, o.Skip
+	rep := &RestoreReport{}
 	if err := validID(id); err != nil {
-		return err
+		return rep, err
 	}
 	m, err := readManifest(l, id)
 	if err != nil {
-		return fmt.Errorf("backup %s is missing or incomplete: %w", id, err)
+		return rep, fmt.Errorf("backup %s is missing or incomplete: %w", id, err)
 	}
 	dir := filepath.Join(l.BackupsDir(), id)
 	for _, e := range m.Entries {
 		if !cleanAbs(e.Path) {
-			return fmt.Errorf("%w: bad path %q in manifest", ErrCorruptBackup, e.Path)
+			return rep, fmt.Errorf("%w: bad path %q in manifest", ErrCorruptBackup, e.Path)
 		}
 	}
 	skipSet := map[string]bool{}
@@ -72,7 +113,7 @@ func RestoreSkipping(l claudestate.Layout, id string, force bool, skip []string)
 	}
 	m.Entries = kept
 	if mv := m.FolderMove; mv != nil && (!cleanAbs(mv.From) || !cleanAbs(mv.To)) {
-		return fmt.Errorf("%w: bad folder move in manifest", ErrCorruptBackup)
+		return rep, fmt.Errorf("%w: bad folder move in manifest", ErrCorruptBackup)
 	}
 
 	for _, e := range m.Entries {
@@ -81,18 +122,38 @@ func RestoreSkipping(l claudestate.Layout, id string, force bool, skip []string)
 		}
 		h, _, _, herr := hashPath(copyOf(dir, e.Path))
 		if herr != nil || h != e.SHA256 {
-			return fmt.Errorf("%w: copy of %s (backup %s)", ErrCorruptBackup, e.Path, id)
+			return rep, fmt.Errorf("%w: copy of %s (backup %s)", ErrCorruptBackup, e.Path, id)
 		}
 	}
 
 	if !force {
 		changed, err := modifiedPaths(m)
 		if err != nil {
-			return err
+			return rep, err
 		}
 		if len(changed) > 0 {
-			return &ModifiedSinceApplyError{Paths: changed}
+			return rep, &ModifiedSinceApplyError{Paths: changed}
 		}
+	}
+
+	var shared []sharedPlan
+	for _, e := range m.Entries {
+		if !e.Existed || !e.Volatile {
+			continue
+		}
+		sp := planShared(m, e)
+		if sp.kind == sharedImpossible {
+			switch {
+			case o.KeepShared:
+				rep.Notes = append(rep.Notes, fmt.Sprintf("%s was left as is: %s", e.Path, sp.reason))
+				sp.kind = sharedNone
+			case force:
+				rep.ByteRestored = append(rep.ByteRestored, fmt.Sprintf("%s: %s", e.Path, sp.reason))
+			default:
+				return rep, &SharedUndoError{Path: e.Path, Reason: sp.reason}
+			}
+		}
+		shared = append(shared, sp)
 	}
 
 	renameBack, caseOnly, fromTemp := false, false, false
@@ -108,52 +169,61 @@ func RestoreSkipping(l claudestate.Layout, id string, force bool, skip []string)
 			// the original name.
 			has, err := hasExactName(mv.From)
 			if err != nil {
-				return err
+				return rep, err
 			}
 			renameBack, caseOnly = !has, true
 		case toExists && from:
-			return fmt.Errorf("cannot rename %s back to %s: destination exists", mv.To, mv.From)
+			return rep, fmt.Errorf("cannot rename %s back to %s: destination exists", mv.To, mv.From)
 		case toExists:
 			renameBack = true
 		case !from:
-			return fmt.Errorf("neither %s nor %s (nor %s) exists", mv.From, mv.To, mv.CaseTempPath())
+			return rep, fmt.Errorf("neither %s nor %s (nor %s) exists", mv.From, mv.To, mv.CaseTempPath())
 		}
 	}
 
 	if fromTemp {
 		if err := os.Rename(m.FolderMove.CaseTempPath(), m.FolderMove.From); err != nil {
-			return fmt.Errorf("rename folder back from %s: %w", m.FolderMove.CaseTempPath(), err)
+			return rep, fmt.Errorf("rename folder back from %s: %w", m.FolderMove.CaseTempPath(), err)
 		}
 		if err := syncParents(m.FolderMove.From); err != nil {
-			return err
+			return rep, err
 		}
 	}
 	if renameBack {
 		if err := renameFolder(*m.FolderMove, caseOnly); err != nil {
-			return fmt.Errorf("rename folder back: %w", err)
+			return rep, fmt.Errorf("rename folder back: %w", err)
 		}
 		if err := syncParents(m.FolderMove.To, m.FolderMove.From); err != nil {
-			return err
+			return rep, err
 		}
 	}
 	for _, e := range m.Entries {
 		if !e.Existed {
 			if err := os.RemoveAll(e.Path); err != nil {
-				return fmt.Errorf("remove %s: %w", e.Path, err)
+				return rep, fmt.Errorf("remove %s: %w", e.Path, err)
 			}
 			if err := syncParents(e.Path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return err
+				return rep, err
 			}
 		}
 	}
 	for _, e := range m.Entries {
-		if e.Existed {
+		if e.Existed && !e.Volatile {
 			if err := replace(copyOf(dir, e.Path), e.Path); err != nil {
-				return fmt.Errorf("restore %s: %w", e.Path, err)
+				return rep, fmt.Errorf("restore %s: %w", e.Path, err)
 			}
 		}
 	}
-	return nil
+	for _, sp := range shared {
+		if err := undoShared(m, sp, copyOf(dir, sp.e.Path)); err != nil {
+			if o.KeepShared {
+				rep.Notes = append(rep.Notes, fmt.Sprintf("could not undo %s (%v); it was left as is", sp.e.Path, err))
+				continue
+			}
+			return rep, fmt.Errorf("restore %s: %w", sp.e.Path, err)
+		}
+	}
+	return rep, nil
 }
 
 func cleanAbs(p string) bool { return filepath.IsAbs(p) && filepath.Clean(p) == p }

@@ -83,6 +83,9 @@ func (a *applier) copySessions() error {
 		}
 	}
 	for _, id := range a.p.SessionIDs {
+		if a.interrupted() {
+			return ErrInterrupted
+		}
 		src := filepath.Join(m.srcDir, id+".jsonl")
 		dst := filepath.Join(m.dstDir, id+".jsonl")
 		if exists(dst) {

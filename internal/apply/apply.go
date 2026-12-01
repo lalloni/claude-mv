@@ -12,10 +12,16 @@
 // first change and again after every changing step, so after a hard crash a
 // plain `restore` (without force) returns to the original state.
 //
-// Rollback inside Apply undoes history.jsonl and ~/.claude.json logically
-// (see rollback), because other Claude windows write them while apply runs.
-// A user-run restore after a killed apply cannot do that: it puts both back
-// byte-for-byte, dropping whatever was written to them since the backup.
+// history.jsonl and ~/.claude.json are shared with other Claude windows, so
+// before replacing either, apply records in the backup manifest exactly what
+// it is about to write (the changed history lines with their original bytes;
+// the re-keyed .projects keys). The in-process rollback and a user-run
+// `restore` both use that record to reverse only apply's changes on the
+// current files (backup.RestoreWith), keeping edits made meanwhile.
+//
+// Only one claude-mv apply or restore runs at a time (backup.Lock). An
+// interrupt received on Options.Signals stops the apply at the next step or
+// file boundary and rolls it back.
 package apply
 
 import (
@@ -29,12 +35,14 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
 
 	"claude-mv/internal/backup"
 	"claude-mv/internal/claudestate"
+	"claude-mv/internal/guard"
 	"claude-mv/internal/jsonedit"
 	"claude-mv/internal/plan"
 	"claude-mv/internal/slug"
@@ -43,6 +51,13 @@ import (
 // ErrClaudeJSONChanged reports that ~/.claude.json differs from the version
 // the plan was computed from (directory mode only).
 var ErrClaudeJSONChanged = errors.New(".claude.json changed since the plan was made; re-run to plan again")
+
+// ErrInterrupted reports that the apply was stopped by a signal.
+var ErrInterrupted = errors.New("interrupted")
+
+// ErrStateChanged reports that Claude's state changed since the plan in a
+// way that invalidates it (a new descendant project dir, for example).
+var ErrStateChanged = errors.New("Claude state changed since the plan was made; re-run to plan again")
 
 // Step names, in execution order.
 const (
@@ -64,6 +79,44 @@ type Faults struct {
 	After func(step string) error
 	Crash bool
 }
+
+// Options configure ApplyWith.
+type Options struct {
+	Faults Faults
+	Now    time.Time // determines the backup id; zero means time.Now()
+	// Proc checks liveness of Claude sessions at apply time; nil means
+	// guard.SystemProc(). Use the same one the plan used.
+	Proc guard.Proc
+	// Signals, when set, interrupts the apply: any value received stops it
+	// at the next step or file boundary and rolls it back.
+	Signals <-chan os.Signal
+}
+
+// LiveSessionError reports Claude sessions found live at apply time.
+type LiveSessionError struct{ Sessions []claudestate.RunRecord }
+
+func (e *LiveSessionError) Error() string {
+	var parts []string
+	for _, r := range e.Sessions {
+		parts = append(parts, fmt.Sprintf("session %s (pid %d) in %s", r.SessionID, r.PID, r.Cwd))
+	}
+	return "a Claude session became live since the plan: " + strings.Join(parts, "; ") + "; nothing applied"
+}
+
+// RollbackError reports a failed apply whose rollback failed too. It wraps
+// both the original cause and the rollback error, so check for it with
+// errors.As before testing the cause with errors.Is.
+type RollbackError struct {
+	Cause, Err error
+	BackupID   string
+}
+
+func (e *RollbackError) Error() string {
+	return fmt.Sprintf("%v; rollback FAILED: %v (backup %s is kept: review, then run `claude-mv restore %s --force`)", e.Cause, e.Err, e.BackupID, e.BackupID)
+}
+
+// Unwrap exposes the cause and the rollback error.
+func (e *RollbackError) Unwrap() []error { return []error{e.Cause, e.Err} }
 
 // Result summarizes a completed apply.
 type Result struct {
@@ -96,12 +149,15 @@ func (s *lineStats) add(line []byte) {
 }
 
 type applier struct {
-	p   *plan.Plan
-	l   claudestate.Layout
-	f   Faults
-	id  string
-	b   *backup.Backup
-	res *Result
+	p    *plan.Plan
+	l    claudestate.Layout
+	f    Faults
+	proc guard.Proc
+	sig  <-chan os.Signal
+	intr bool
+	id   string
+	b    *backup.Backup
+	res  *Result
 
 	rewrite func(string) (string, bool) // FROM -> TO path rewrite
 	chosen  map[string]bool             // session mode: chosen ids
@@ -117,15 +173,20 @@ type applier struct {
 	history                        string // resolved history.jsonl; "" when absent
 
 	written []written
-	hist    histWrite   // what rewrite_history wrote
-	cj      claudeWrite // what rewrite_claude_json wrote
+	hist    histWrite // what rewrite_history wrote, for verify
 }
 
-// Apply executes p against the state in l. It refuses a nil plan and a plan
-// with Blocked entries. now determines the backup id. On failure after the
-// backup was taken, the returned Result carries the backup id and the error
-// says whether the rollback succeeded.
+// Apply is ApplyWith with only Faults and Now set.
 func Apply(p *plan.Plan, l claudestate.Layout, f Faults, now time.Time) (*Result, error) {
+	return ApplyWith(p, l, Options{Faults: f, Now: now})
+}
+
+// ApplyWith executes p against the state in l. It refuses a nil plan, a plan
+// with Blocked entries, a Claude session that became live since the plan,
+// and a change in the set of affected project dirs. On failure after the
+// backup was taken, the returned Result carries the backup id and the error
+// says whether the rollback succeeded (*RollbackError if not).
+func ApplyWith(p *plan.Plan, l claudestate.Layout, o Options) (*Result, error) {
 	if p == nil {
 		return nil, errors.New("no plan to apply")
 	}
@@ -135,19 +196,35 @@ func Apply(p *plan.Plan, l claudestate.Layout, f Faults, now time.Time) (*Result
 	if p.Mode != plan.ModeDir && p.Mode != plan.ModeSessions {
 		return nil, fmt.Errorf("unknown plan mode %q", p.Mode)
 	}
+	now := o.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	proc := o.Proc
+	if proc == nil {
+		proc = guard.SystemProc()
+	}
+	unlock, err := backup.Lock(l)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
 	from, to := p.From, p.To
 	a := &applier{
-		p: p, l: l, f: f, id: backup.NewID(now),
+		p: p, l: l, f: o.Faults, proc: proc, sig: o.Signals, id: backup.NewID(now),
 		res:     &Result{ResumeHint: "cd " + shellQuote(to) + " && claude --resume"},
 		rewrite: func(v string) (string, bool) { return slug.Rewrite(v, from, to) },
 	}
-	var err error
 	if p.Mode == plan.ModeDir {
 		err = a.prepareDir()
 	} else {
 		err = a.prepareSessions()
 	}
 	if err != nil {
+		return nil, err
+	}
+	if err := a.checkLive(); err != nil {
 		return nil, err
 	}
 	if err := a.prepareRunRecords(); err != nil {
@@ -158,6 +235,10 @@ func Apply(p *plan.Plan, l claudestate.Layout, f Faults, now time.Time) (*Result
 	}
 	if a.history != "" {
 		a.existing = append(a.existing, a.history)
+		a.volatile = append(a.volatile, a.history)
+	}
+	if a.interrupted() {
+		return nil, fmt.Errorf("%w before the backup; nothing applied", ErrInterrupted)
 	}
 
 	a.b, err = backup.Create(l, a.id, a.existing, a.willCreate, a.move, a.volatile)
@@ -169,6 +250,38 @@ func Apply(p *plan.Plan, l claudestate.Layout, f Faults, now time.Time) (*Result
 	}
 	a.res.BackupID = a.id
 	return a.run()
+}
+
+// checkLive re-runs the live-session guard at apply time: the plan may have
+// been made before a confirmation prompt.
+func (a *applier) checkLive() error {
+	recs, err := claudestate.LoadRunRecords(a.l)
+	if err != nil {
+		return err
+	}
+	var live []claudestate.RunRecord
+	if a.chosen != nil {
+		live = guard.LiveByID(recs, a.proc, a.chosen)
+	} else {
+		live = guard.LiveInside(recs, a.proc, a.p.From)
+	}
+	if len(live) > 0 {
+		sort.Slice(live, func(i, j int) bool { return live[i].PID < live[j].PID })
+		return &LiveSessionError{Sessions: live}
+	}
+	return nil
+}
+
+// interrupted reports whether a signal arrived (checked without blocking).
+func (a *applier) interrupted() bool {
+	if !a.intr && a.sig != nil {
+		select {
+		case <-a.sig:
+			a.intr = true
+		default:
+		}
+	}
+	return a.intr
 }
 
 func (a *applier) run() (*Result, error) {
@@ -190,7 +303,7 @@ func (a *applier) run() (*Result, error) {
 		{StepVerify, a.verify},
 		{StepRemoveSources, a.removeSources},
 	}
-	for _, s := range steps {
+	for i, s := range steps {
 		if err := s.fn(); err != nil {
 			return a.rollback(fmt.Errorf("%s: %w", s.name, err))
 		}
@@ -207,37 +320,26 @@ func (a *applier) run() (*Result, error) {
 				return a.rollback(fmt.Errorf("after %s: %w", s.name, err))
 			}
 		}
+		// The last step completes the apply; an interrupt after it is moot.
+		if i < len(steps)-1 && a.interrupted() {
+			return a.rollback(fmt.Errorf("after %s: %w", s.name, ErrInterrupted))
+		}
 	}
 	return a.res, nil
 }
 
-// rollback restores everything from the backup and wraps cause. The files
-// other Claude windows write concurrently are undone logically instead of
-// by bytes, so their concurrent changes survive: history.jsonl gets the
-// original bytes back only on the lines apply changed, and ~/.claude.json is
-// left alone if apply never wrote it, restored if unchanged since, and
-// re-keyed back otherwise.
+// rollback restores everything from the backup and wraps cause. The shared
+// files are undone logically from the undo records in the manifest (see
+// backup.RestoreWith); one whose undo is impossible is left as is and noted
+// in the error with the remedy.
 func (a *applier) rollback(cause error) (*Result, error) {
-	var skip []string
-	if a.history != "" {
-		skip = append(skip, a.history)
-	}
-	if a.claudeJSON != "" {
-		skip = append(skip, a.claudeJSON)
-	}
-	rerr := backup.RestoreSkipping(a.l, a.id, true, skip)
-	var notes []string
-	for _, n := range []string{a.undoHistory(), a.undoClaudeJSON()} {
-		if n != "" {
-			notes = append(notes, n)
-		}
-	}
+	rep, rerr := backup.RestoreWith(a.l, a.id, backup.RestoreOptions{Force: true, KeepShared: true})
 	note := ""
-	if len(notes) > 0 {
-		note = " (note: " + strings.Join(notes, "; ") + ")"
+	if len(rep.Notes) > 0 {
+		note = fmt.Sprintf(" (note: %s; review, then `claude-mv restore %s --force`)", strings.Join(rep.Notes, "; "), a.id)
 	}
 	if rerr != nil {
-		return a.res, fmt.Errorf("%w; rollback FAILED: %v%s (backup %s is kept: run `claude-mv restore %s --force`)", cause, rerr, note, a.id, a.id)
+		return a.res, &RollbackError{Cause: fmt.Errorf("%w%s", cause, note), Err: rerr, BackupID: a.id}
 	}
 	return a.res, fmt.Errorf("%w; rolled back from backup %s%s", cause, a.id, note)
 }
