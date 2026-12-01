@@ -161,3 +161,23 @@ func TestInstallUserScopeNeedsHome(t *testing.T) {
 		t.Fatalf("--dir should not need home: %v", err)
 	}
 }
+
+func TestSkillTextCoversApplyHandoverAndErrors(t *testing.T) {
+	s, c := rendered(t)
+	for _, frag := range []string{
+		"`session_ids`", "`--session ID`", "never `--grep`", "printed on stderr",
+		"exit code 1", "`.claude.json` changed", "re-plan", "retry once",
+		"rollback FAILED", "`claude-mv restore ID --force`", "and stop",
+		"every entry in `blocked`", "`warnings`", "shell-quote",
+		"`install-skill`",
+	} {
+		if !strings.Contains(s, frag) {
+			t.Errorf("SKILL.md missing %q", frag)
+		}
+	}
+	for _, frag := range []string{"`session_ids`", "never `--grep`", "`warnings`", "every entry in `blocked`", "exit code 1", "shell-quote"} {
+		if !strings.Contains(c, frag) {
+			t.Errorf("command missing %q", frag)
+		}
+	}
+}

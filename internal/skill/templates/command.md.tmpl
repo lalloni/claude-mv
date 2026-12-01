@@ -7,4 +7,4 @@ argument-hint: <FROM> <TO> [--session ID ...]
 
 Use the `claude-mv` skill to handle this request with the arguments: $ARGUMENTS
 
-Follow the skill's flow exactly: run `claude-mv FROM TO --json` first to get the plan and show it. On exit code 3 (live session) do not apply; print the `claude-mv FROM TO --apply` command for the user to run in a separate terminal. Otherwise ask for confirmation, then run it with `--apply --yes --json`. Never use `--pick`.
+Follow the skill's flow exactly: run `claude-mv FROM TO --json` first to get the plan and show it, including every entry in `blocked` and every string in `warnings`. On exit code 3 (live session) do not apply; give the user the exact `claude-mv FROM TO --apply` command claude-mv printed on stderr to run in a separate terminal. Otherwise ask for confirmation, then run it with `--apply --yes --json`. In session mode pass the plan's `session_ids` as `--session ID` flags, never `--grep`. On exit code 1 follow the skill's error rules (re-plan once if `.claude.json` changed; on "rollback FAILED" show the restore command and stop). Always shell-quote paths in commands. Never use `--pick`.
