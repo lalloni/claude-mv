@@ -47,6 +47,14 @@ func (e Env) now() time.Time {
 	return time.Now()
 }
 
+// nonDefault returns v, or "" when it is unset or equals the default.
+func nonDefault(v, def string) string {
+	if v == def {
+		return ""
+	}
+	return v
+}
+
 func (c common) layout(env Env) claudestate.Layout {
 	l := claudestate.Layout{ClaudeDir: c.claudeDir, ClaudeJSON: c.claudeJSON}
 	if l.ClaudeDir == "" {
@@ -69,6 +77,8 @@ const usage = `Usage:
   claude-mv help
 
 Without --apply, claude-mv only prints the plan and changes nothing.
+A FROM named like a subcommand (restore, backups, list-sessions, version,
+help) must be passed as ./name.
 `
 
 // Run executes the CLI and returns the process exit code.
@@ -108,7 +118,7 @@ func runMove(args []string, in *bufio.Reader, stdout, stderr io.Writer, env Env)
 	fs.Var(&sessions, "session", "move only this session id (repeatable)")
 	fs.StringVar(&grep, "grep", "", "move sessions whose first prompt matches this regexp")
 	fs.BoolVar(&pick, "pick", false, "choose sessions interactively")
-	pos, code := parseArgs(fs, args, stderr, usage)
+	pos, code := parseArgs(fs, args, stdout, stderr, usage)
 	if code >= 0 {
 		return code
 	}
@@ -169,7 +179,7 @@ func runMove(args []string, in *bufio.Reader, stdout, stderr io.Writer, env Env)
 		}
 		printPlan(human, p)
 		if hasBlock(p, plan.CodeLiveSession) {
-			printLiveHint(human, p)
+			printLiveHint(human, p, noMv, nonDefault(c.claudeDir, filepath.Join(env.Home, ".claude")), nonDefault(c.claudeJSON, filepath.Join(env.Home, ".claude.json")))
 		}
 		return p.ExitCode()
 	}
@@ -234,7 +244,7 @@ func runListSessions(args []string, stdout, stderr io.Writer, env Env) int {
 	fs := newFlagSet("list-sessions", stderr)
 	var c common
 	c.register(fs)
-	pos, code := parseArgs(fs, args, stderr, usage)
+	pos, code := parseArgs(fs, args, stdout, stderr, usage)
 	if code >= 0 {
 		return code
 	}
@@ -259,7 +269,7 @@ func runBackups(args []string, stdout, stderr io.Writer, env Env) int {
 	fs := newFlagSet("backups", stderr)
 	var c common
 	c.register(fs)
-	pos, code := parseArgs(fs, args, stderr, usage)
+	pos, code := parseArgs(fs, args, stdout, stderr, usage)
 	if code >= 0 {
 		return code
 	}
@@ -286,7 +296,7 @@ func runRestore(args []string, stdout, stderr io.Writer, env Env) int {
 	c.register(fs)
 	var force bool
 	fs.BoolVar(&force, "force", false, "restore even if files changed since the apply")
-	pos, code := parseArgs(fs, args, stderr, usage)
+	pos, code := parseArgs(fs, args, stdout, stderr, usage)
 	if code >= 0 {
 		return code
 	}

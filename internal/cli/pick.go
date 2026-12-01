@@ -78,7 +78,7 @@ func pickSessions(in *bufio.Reader, stderr io.Writer, sessions []claudestate.Ses
 		}
 		fmt.Fprintf(stderr, "%v\n", perr)
 		if rerr != nil {
-			return nil, false, perr
+			return nil, false, nil // EOF after a bad selection: abort
 		}
 	}
 }

@@ -34,12 +34,14 @@ func newFlagSet(name string, stderr io.Writer) *flag.FlagSet {
 
 // parseArgs parses args allowing flags after positionals. It returns the
 // positionals and an exit code; code is -1 to continue.
-func parseArgs(fs *flag.FlagSet, args []string, stderr io.Writer, usage string) ([]string, int) {
+func parseArgs(fs *flag.FlagSet, args []string, stdout, stderr io.Writer, usage string) ([]string, int) {
 	fs.Usage = func() {}
 	if err := fs.Parse(reorder(fs, args)); err != nil {
 		if err == flag.ErrHelp {
-			fmt.Fprint(stderr, usage)
+			fmt.Fprint(stdout, usage)
+			fs.SetOutput(stdout)
 			fs.PrintDefaults()
+			fs.SetOutput(stderr)
 			return nil, 0
 		}
 		fmt.Fprintf(stderr, "\n%s", usage)

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -88,8 +89,38 @@ func hasBlock(p *plan.Plan, code string) bool {
 	return false
 }
 
-func printLiveHint(w io.Writer, p *plan.Plan) {
-	fmt.Fprintf(w, "Quit the Claude session(s) using %s, then run in a separate terminal: claude-mv %s %s --apply\n", p.From, p.From, p.To)
+func printLiveHint(w io.Writer, p *plan.Plan, noMv bool, claudeDir, claudeJSON string) {
+	fmt.Fprintf(w, "Quit the Claude session(s) using %s, then run in a separate terminal: %s\n", p.From, followUpCommand(p, noMv, claudeDir, claudeJSON))
+}
+
+var shellSafe = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
+
+func shellQuote(s string) string {
+	if shellSafe.MatchString(s) {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// followUpCommand rebuilds the --apply command for the plan's request.
+// claudeDir and claudeJSON are only given when they differ from the defaults.
+func followUpCommand(p *plan.Plan, noMv bool, claudeDir, claudeJSON string) string {
+	args := []string{"claude-mv", shellQuote(p.From), shellQuote(p.To)}
+	if p.Mode == plan.ModeSessions {
+		for _, id := range p.SessionIDs {
+			args = append(args, "--session", shellQuote(id))
+		}
+	}
+	if noMv {
+		args = append(args, "--no-mv")
+	}
+	if claudeDir != "" {
+		args = append(args, "--claude-dir", shellQuote(claudeDir))
+	}
+	if claudeJSON != "" {
+		args = append(args, "--claude-json", shellQuote(claudeJSON))
+	}
+	return strings.Join(append(args, "--apply"), " ")
 }
 
 func printResult(w io.Writer, r *apply.Result) {

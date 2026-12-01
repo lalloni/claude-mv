@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"flag"
 	"os"
 	"path/filepath"
 	"strings"
@@ -190,7 +191,7 @@ func TestRestoreCommand(t *testing.T) {
 	if code, _, e := w.run(w.from, w.to, "--apply", "--yes"); code != 0 {
 		t.Fatal(e)
 	}
-	if code, _, _ := w.run("restore"+"", "--json"); code != 0 {
+	if code, _, _ := w.run("restore", "--json"); code != 0 {
 		t.Fatal("restore latest failed")
 	}
 	if !exists(w.from) || exists(w.to) {
@@ -323,12 +324,133 @@ func TestSessionModeFlagsSelectUnion(t *testing.T) {
 
 func TestUsageErrors(t *testing.T) {
 	w := newWorld(t)
-	for _, args := range [][]string{{w.from}, {w.from, w.to, "--bogus"}, {"list-sessions"}} {
-		if code, _, errs := w.run(args...); code != 2 || errs == "" {
-			t.Fatalf("%v code=%d", args, code)
+	for _, args := range [][]string{{w.from}, {w.from, w.to, "--bogus"}, {"list-sessions"}, {"restore", "a", "b"}, {"backups", "x"}, {}} {
+		code, out, errs := w.run(args...)
+		if code != 2 || errs == "" || out != "" {
+			t.Fatalf("%v code=%d out=%q err=%q", args, code, out, errs)
 		}
 	}
-	if code, _, _ := w.run(w.from, w.to, "--help"); code != 0 {
-		t.Fatalf("help code=%d", code)
+	for _, args := range [][]string{{w.from, w.to, "--help"}, {"-h"}, {"--help"}, {"restore", "-h"}, {"backups", "--help"}, {"list-sessions", "-h"}, {"help"}} {
+		code, out, errs := w.run(args...)
+		if code != 0 || !strings.Contains(out, "Usage") || errs != "" {
+			t.Fatalf("%v code=%d out=%q err=%q", args, code, out, errs)
+		}
+	}
+}
+
+func TestFollowUpCommand(t *testing.T) {
+	dir := &plan.Plan{Mode: plan.ModeDir, From: "/a/foo", To: "/a/bar"}
+	ses := &plan.Plan{Mode: plan.ModeSessions, From: "/a/foo", To: "/a/bar", SessionIDs: []string{"s1", "s3"}}
+	odd := &plan.Plan{Mode: plan.ModeDir, From: "/a/my proj", To: "/a/it's"}
+	tests := []struct {
+		name       string
+		p          *plan.Plan
+		noMv       bool
+		dir, cjson string
+		want       string
+	}{
+		{"dir", dir, false, "", "", "claude-mv /a/foo /a/bar --apply"},
+		{"dir no-mv", dir, true, "", "", "claude-mv /a/foo /a/bar --no-mv --apply"},
+		{"sessions", ses, false, "", "", "claude-mv /a/foo /a/bar --session s1 --session s3 --apply"},
+		{"sessions no-mv", ses, true, "", "", "claude-mv /a/foo /a/bar --session s1 --session s3 --no-mv --apply"},
+		{"claude paths", dir, false, "/c/d", "/c/j.json", "claude-mv /a/foo /a/bar --claude-dir /c/d --claude-json /c/j.json --apply"},
+		{"quoting", odd, false, "/x y", "", `claude-mv '/a/my proj' '/a/it'\''s' --claude-dir '/x y' --apply`},
+	}
+	for _, tc := range tests {
+		if got := followUpCommand(tc.p, tc.noMv, tc.dir, tc.cjson); got != tc.want {
+			t.Errorf("%s: got %q want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestLiveHintSessionModeKeepsRequest(t *testing.T) {
+	w := newSessionWorld(t)
+	w.f.AddRunRecord(100, "t0", "s1", w.from)
+	w.proc[100] = "t0"
+	code, out, _ := w.run(w.from, w.to, "--session", "s1", "--no-mv")
+	want := "claude-mv " + w.from + " " + w.to + " --session s1 --no-mv --apply"
+	if code != 3 || !strings.Contains(out, want) {
+		t.Fatalf("code=%d out=%s", code, out)
+	}
+}
+
+func TestReorder(t *testing.T) {
+	newFS := func() *flag.FlagSet {
+		fs := flag.NewFlagSet("t", flag.ContinueOnError)
+		fs.Bool("apply", false, "")
+		fs.String("grep", "", "")
+		fs.String("session", "", "")
+		return fs
+	}
+	tests := []struct {
+		name string
+		in   []string
+		want []string
+	}{
+		{"bool after", []string{"a", "b", "--apply"}, []string{"--apply", "--", "a", "b"}},
+		{"bool before", []string{"--apply", "a", "b"}, []string{"--apply", "--", "a", "b"}},
+		{"terminator", []string{"--apply", "--", "--x", "-y"}, []string{"--apply", "--", "--x", "-y"}},
+		{"flag=value", []string{"a", "--grep=x y", "b"}, []string{"--grep=x y", "--", "a", "b"}},
+		{"value starts with dash", []string{"a", "--grep", "-v", "b"}, []string{"--grep", "-v", "--", "a", "b"}},
+		{"lone dash positional", []string{"-", "a"}, []string{"--", "-", "a"}},
+		{"repeatable", []string{"a", "--session", "1", "b", "--session", "2"}, []string{"--session", "1", "--session", "2", "--", "a", "b"}},
+	}
+	for _, tc := range tests {
+		got := reorder(newFS(), tc.in)
+		if strings.Join(got, "\x00") != strings.Join(tc.want, "\x00") {
+			t.Errorf("%s: got %q want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// hookProc runs fn on every StartTime call (which happens after the plan has
+// hashed .claude.json), then reports every pid as dead.
+type hookProc struct{ fn func() }
+
+func (h hookProc) StartTime(int) (string, bool) { h.fn(); return "", false }
+
+func TestApplyClaudeJSONChangedExits1WithRetryHint(t *testing.T) {
+	w := newWorld(t)
+	w.f.AddRunRecord(100, "t0", "s1", w.from)
+	w.proc = nil
+	env := func() (int, string, string) {
+		var out, errb bytes.Buffer
+		e := Env{Home: w.f.Root, IsTTY: func() bool { return false }, CheckProc: func() error { return nil },
+			Now:  func() time.Time { return w.now },
+			Proc: hookProc{func() { w.f.SetClaudeJSON(w.from, "/changed") }}}
+		c := Run([]string{w.from, w.to, "--apply", "--yes"}, strings.NewReader(""), &out, &errb, e)
+		return c, out.String(), errb.String()
+	}
+	code, out, errs := env()
+	if code != 1 || out != "" || !strings.Contains(errs, "Retry") || !strings.Contains(errs, ".claude.json changed") {
+		t.Fatalf("code=%d out=%q err=%q", code, out, errs)
+	}
+	if !exists(w.from) || exists(w.to) {
+		t.Fatal("changed despite error")
+	}
+}
+
+func TestApplyGenericErrorExits1WithText(t *testing.T) {
+	w := newWorld(t)
+	// Same-second backup id already taken: apply must fail before changing anything.
+	if err := os.MkdirAll(filepath.Join(w.f.Layout.BackupsDir(), "20261130T180000Z"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs := w.run(w.from, w.to, "--apply", "--yes")
+	if code != 1 || out != "" || !strings.Contains(errs, "already exists") {
+		t.Fatalf("code=%d out=%q err=%q", code, out, errs)
+	}
+	if !exists(w.from) || exists(w.to) {
+		t.Fatal("changed despite error")
+	}
+}
+
+func TestPickEOFAfterBadSelectionAborts(t *testing.T) {
+	w := newSessionWorld(t)
+	w.tty = true
+	w.stdin = "99" // invalid, no newline: EOF
+	code, _, errs := w.run(w.from, w.to, "--pick")
+	if code != 0 || !strings.Contains(errs, "Aborted.") {
+		t.Fatalf("code=%d err=%s", code, errs)
 	}
 }
