@@ -309,7 +309,7 @@ func TestDirPlanRefusesToInsideFrom(t *testing.T) {
 		req := dirReq(f, from, filepath.Join(from, "sub"))
 		req.NoMv = noMv
 		p := build(t, req, nil)
-		if !has(p, "invalid") {
+		if !detailHas(p, "invalid", "inside") {
 			t.Errorf("noMv=%v: %+v", noMv, p.Blocked)
 		}
 	}
@@ -657,6 +657,119 @@ func TestSessionPlanRefusesSameProject(t *testing.T) {
 	f.AddProject(to, "s1")
 	p := build(t, sessReq(f, to, to, "s1"), nil)
 	if !has(p, "invalid") {
+		t.Fatalf("got %+v", p.Blocked)
+	}
+}
+
+// detailHas reports whether p has a blocker with code whose Detail contains sub.
+func detailHas(p *plan.Plan, code, sub string) bool {
+	for _, b := range p.Blocked {
+		if b.Code == code && strings.Contains(b.Detail, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+func onlyCode(t *testing.T, p *plan.Plan, code string) {
+	t.Helper()
+	if len(p.Blocked) == 0 {
+		t.Fatalf("no blockers")
+	}
+	for _, b := range p.Blocked {
+		if b.Code != code {
+			t.Fatalf("unexpected blocker %+v", b)
+		}
+	}
+}
+
+func TestDirPlanConflictOnForeignDestinationSlugDir(t *testing.T) {
+	f := testfixture.New(t)
+	f.AddProject("/a/foo", "s1")
+	f.AddProject("/b/foo/x", "s2") // slug -b-foo-x, owned by /b/foo/x
+	p := build(t, dirReq(f, "/a/foo", "/b/foo-x"), nil)
+	onlyCode(t, p, "conflict")
+	if p.ExitCode() != 4 || !detailHas(p, "conflict", "/b/foo/x") {
+		t.Fatalf("got %+v", p.Blocked)
+	}
+}
+
+func TestDirPlanConflictWhenDestinationIsAnotherPairsSource(t *testing.T) {
+	f := testfixture.New(t)
+	f.AddProject("/a/foo", "s1")
+	f.AddProject("/a/foo/x", "s2") // slug -a-foo-x
+	p := build(t, dirReq(f, "/a/foo", "/a/foo-x"), nil)
+	onlyCode(t, p, "conflict")
+	if !detailHas(p, "conflict", slug.Slug("/a/foo/x")) {
+		t.Fatalf("got %+v", p.Blocked)
+	}
+	var overlap bool
+	for _, b := range p.Blocked {
+		if strings.Contains(b.Detail, "source of") {
+			overlap = true
+		}
+	}
+	if !overlap {
+		t.Errorf("no overlap blocker: %+v", p.Blocked)
+	}
+}
+
+func TestDirPlanDestinationOwnedByToIsFine(t *testing.T) {
+	f := testfixture.New(t)
+	f.AddProject("/a/foo", "s1")
+	f.AddProject("/b/foo", "s9")
+	f.AddProject("/b/foo/sub", "s8")
+	f.AddProject("/a/foo/sub", "s2")
+	p := build(t, dirReq(f, "/a/foo", "/b/foo"), nil)
+	clean(t, p)
+}
+
+func TestDirPlanConflictWhenDestinationSlugIsAFile(t *testing.T) {
+	f := testfixture.New(t)
+	f.AddProject("/a/foo", "s1")
+	dst := f.ProjectDir("/b/foo")
+	f.WriteFile(dst, "not a dir")
+	p := build(t, dirReq(f, "/a/foo", "/b/foo"), nil)
+	onlyCode(t, p, "conflict")
+	if !detailHas(p, "conflict", dst) {
+		t.Fatalf("got %+v", p.Blocked)
+	}
+}
+
+func TestSessionPlanConflictOnForeignDestinationSlugDir(t *testing.T) {
+	f := testfixture.New(t)
+	f.AddProject("/a/foo", "s1")
+	to := filepath.Join(realDir(t), "b-x")
+	mkdir(t, to)
+	foreign := filepath.Join(filepath.Dir(to), "b", "x") // same slug as to
+	if slug.Slug(foreign) != slug.Slug(to) {
+		t.Fatal("bad test paths")
+	}
+	f.AddProject(foreign, "s2")
+	p := build(t, sessReq(f, "/a/foo", to, "s1"), nil)
+	onlyCode(t, p, "conflict")
+	if !detailHas(p, "conflict", foreign) {
+		t.Fatalf("got %+v", p.Blocked)
+	}
+}
+
+func TestSessionPlanDestinationOwnedByToIsFine(t *testing.T) {
+	f := testfixture.New(t)
+	f.AddProject("/a/foo", "s1")
+	to := realDir(t)
+	f.AddProject(to, "s2")
+	clean(t, build(t, sessReq(f, "/a/foo", to, "s1"), nil))
+}
+
+func TestSessionPlanConflictWhenDestinationSlugIsAFile(t *testing.T) {
+	f := testfixture.New(t)
+	f.AddProject("/a/foo", "s1")
+	to := realDir(t)
+	dst := f.ProjectDir(to)
+	f.WriteFile(dst, "not a dir")
+	p := build(t, sessReq(f, "/a/foo", to, "s1"), nil)
+	onlyCode(t, p, "conflict")
+	if !detailHas(p, "conflict", dst) {
 		t.Fatalf("got %+v", p.Blocked)
 	}
 }

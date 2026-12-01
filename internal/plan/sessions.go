@@ -78,6 +78,10 @@ func buildSessions(pl *Plan, req Request, p guard.Proc) error {
 	}
 	sort.Strings(pl.SessionIDs)
 
+	dstIsDir, err := checkDestOwner(pl, dstDir, to)
+	if err != nil {
+		return err
+	}
 	for _, id := range pl.SessionIDs {
 		pr.Sessions++
 		pr.Bytes += byID[id].Size
@@ -92,6 +96,9 @@ func buildSessions(pl *Plan, req Request, p guard.Proc) error {
 			return err
 		}
 		for _, name := range []string{id + ".jsonl", id} {
+			if !dstIsDir {
+				break
+			}
 			target := filepath.Join(dstDir, name)
 			if _, err := os.Lstat(target); err == nil {
 				pr.Conflicts = append(pr.Conflicts, target)

@@ -54,14 +54,23 @@ func buildDir(pl *Plan, req Request, p guard.Proc, claudeJSON []byte) error {
 			pl.block(CodeInvalid, "project dir %s records cwd %s, which does not match its name; cannot tell its real path", d.Dir, d.OriginalCwd)
 			pr.From = d.OriginalCwd
 		}
-		pr.To, _ = slug.Rewrite(pr.From, from, to)
+		var ok bool
+		if pr.To, ok = slug.Rewrite(pr.From, from, to); !ok {
+			pl.block(CodeInvalid, "project dir %s path %s is not within FROM %s", d.Dir, pr.From, from)
+		}
 		if err := slug.CheckLength(pr.ToSlug); err != nil {
 			pl.block(CodeInvalid, "%s: %v", pr.To, err)
 		}
 		dst := filepath.Join(req.Layout.ProjectsDir(), pr.ToSlug)
 		if !sameFile(d.Dir, dst) {
-			if pr.Conflicts, err = dirConflicts(d.Dir, dst, from, to); err != nil {
+			isDir, err := checkDestOwner(pl, dst, pr.To)
+			if err != nil {
 				return err
+			}
+			if isDir {
+				if pr.Conflicts, err = dirConflicts(d.Dir, dst, from, to); err != nil {
+					return err
+				}
 			}
 		}
 		if len(pr.Conflicts) > 0 {
@@ -70,6 +79,7 @@ func buildDir(pl *Plan, req Request, p guard.Proc, claudeJSON []byte) error {
 		pl.Pairs = append(pl.Pairs, pr)
 	}
 
+	overlapBlockers(pl, req.Layout.ProjectsDir())
 	keyMoves(pl, claudeJSON)
 
 	recs, err := claudestate.LoadRunRecords(req.Layout)
@@ -256,6 +266,44 @@ func keyMoves(pl *Plan, claudeJSON []byte) {
 	for _, m := range pl.KeyMoves {
 		if _, exists := doc.Projects[m.To]; exists {
 			pl.block(CodeConflict, ".claude.json projects already has key %s", m.To)
+		}
+	}
+}
+
+// checkDestOwner blocks when dst exists but is not a directory, or is a slug
+// dir owned by a real path other than want (two paths sharing one slug). It
+// reports whether dst is an existing directory.
+func checkDestOwner(pl *Plan, dst, want string) (bool, error) {
+	info, err := os.Lstat(dst)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.IsDir() {
+		pl.block(CodeConflict, "destination project dir %s exists and is not a directory", dst)
+		return false, nil
+	}
+	owner, err := claudestate.FirstCwd(dst)
+	if err != nil {
+		return false, err
+	}
+	if owner != "" && owner != want {
+		pl.block(CodeConflict, "destination project dir %s belongs to %s, not %s", dst, owner, want)
+	}
+	return true, nil
+}
+
+// overlapBlockers blocks when a pair's destination slug dir is the source of
+// another pair, which would mix two projects.
+func overlapBlockers(pl *Plan, projects string) {
+	for i, a := range pl.Pairs {
+		dst := filepath.Join(projects, a.ToSlug)
+		for j, b := range pl.Pairs {
+			if i != j && (a.ToSlug == b.FromSlug || sameFile(dst, filepath.Join(projects, b.FromSlug))) {
+				pl.block(CodeConflict, "destination slug %s of %s is the source of %s", a.ToSlug, a.From, b.From)
+			}
 		}
 	}
 }

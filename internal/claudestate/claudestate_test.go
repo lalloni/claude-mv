@@ -181,3 +181,17 @@ func TestLoadRunRecordsSkipsMissingOrBadPID(t *testing.T) {
 		t.Fatalf("got %+v %v", got, err)
 	}
 }
+
+func TestFirstCwd(t *testing.T) {
+	f := testfixture.New(t)
+	dir := f.AddProject("/a/foo", "s1")
+	got, err := claudestate.FirstCwd(dir)
+	if err != nil || got != "/a/foo" {
+		t.Fatalf("got %q %v", got, err)
+	}
+	empty := f.AddProject("/a/empty")
+	f.WriteFile(filepath.Join(empty, "memory", "m.md"), "x")
+	if got, err := claudestate.FirstCwd(empty); err != nil || got != "" {
+		t.Fatalf("empty: %q %v", got, err)
+	}
+}

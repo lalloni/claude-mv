@@ -109,3 +109,11 @@ func dirBytes(dir string) (int64, error) {
 	})
 	return total, err
 }
+
+// FirstCwd returns the first cwd recorded in dir's top-level .jsonl files,
+// which is how FindAffected identifies the real path owning a slug dir. It
+// returns "" when no session records a cwd.
+func FirstCwd(dir string) (string, error) {
+	cwd, _, err := scanSlugDir(dir)
+	return cwd, err
+}
