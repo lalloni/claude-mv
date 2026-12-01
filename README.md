@@ -18,10 +18,10 @@ What it touches:
 | `~/.claude/history.jsonl` | `project` field rewritten |
 | `~/.claude/sessions/*.json` | `cwd` rewritten |
 | `~/.claude.json` `.projects` | keys re-keyed old path to new path (trust, allowed tools, MCP settings) |
-| the folder itself | renamed (cross-device falls back to copy, verify, remove) |
+| the folder itself | renamed with `rename(2)`; a cross-device move is refused cleanly (the apply rolls back; move the folder yourself, then run with `--no-mv`) |
 
 The slug is the path with every character outside `[A-Za-z0-9]` replaced by
-`-`. It is lossy, so descendants are matched by slug prefix and then confirmed
+`-` (per UTF-16 code unit, as Claude Code does, so an emoji becomes `--`). It is lossy, so descendants are matched by slug prefix and then confirmed
 from the real `cwd` inside their sessions. A sibling such as `~/src/old-tool`
 is never touched when you move `~/src/old`. Only the `cwd` / `project` fields
 are rewritten; paths inside message content are left alone.
@@ -79,7 +79,11 @@ claude-mv restore            # latest apply
 claude-mv restore 20261201T020026Z
 ```
 
-FROM and TO are made absolute and symlinks are resolved. In directory mode TO
+FROM and TO are made absolute, symlinks are resolved, and each existing
+component takes the name stored on disk (so `~/w/gamma` typed for the real
+`~/w/Gamma`, or a differently normalized accented name, finds the project).
+If a directory-mode plan finds no Claude state at all, it warns ("no Claude
+state found for FROM; this only moves the folder"); check the paths. In directory mode TO
 must not already exist and its parent must (with `--no-mv` these folder checks are skipped).
 A FROM named like a subcommand (`restore`, `backups`, `list-sessions`,
 `install-skill`, `version`, `help`) must be passed as `./name`.
@@ -143,13 +147,18 @@ claude-mv ~/src/a ~/src/b --pick --apply
 | Code | Meaning |
 |---|---|
 | 0 | Success (also: plan printed, or you answered no at the prompt) |
-| 1 | Error (including restore refusing because files changed, and `.claude.json` changing during the apply; nothing was changed, retry) |
+| 1 | Error: a failed or interrupted apply (rolled back, see stderr), a session that became live after the plan, another claude-mv running, `.claude.json` changed since the plan (retry), restore refusing |
 | 2 | Usage error or invalid plan (including TO already exists and `ps` unavailable) |
 | 3 | Blocked by a live Claude session |
 | 4 | Blocked by conflicts |
 
 With `--json`, stdout carries exactly one JSON document. A blocked plan also
-prints the plan JSON (with `blocked` filled in) and exits 3, 4 or 2.
+prints the plan JSON (with `blocked` filled in) and exits 3, 4 or 2. A failed
+apply prints `{"error": "...", "backup_id": "..."}` (`backup_id` is empty when
+the failure came before the backup, i.e. nothing was changed) and exits 1.
+Without a home directory (`HOME` unset), every command except `version`,
+`help` and `install-skill --dir` needs both `--claude-dir` and `--claude-json`
+(exit 2 otherwise).
 
 ## JSON output
 
@@ -165,6 +174,7 @@ Plan (`claude-mv FROM TO --json`, also printed for blocked plans):
 | `key_moves` | array | `{from, to}` re-keys in `~/.claude.json` |
 | `claude_json_sha256` | string | Hash of `~/.claude.json` at plan time (change check) |
 | `blocked` | array | `{code, detail}`; codes `live_session`, `conflict`, `invalid` |
+| `warnings` | array | Advisory strings (never blocking); `[]` when none. Also printed as `WARNING:` lines (on stderr with `--json`) |
 
 Apply result (`--apply --yes --json`):
 
@@ -212,16 +222,42 @@ of `{id, size, modified, messages, first_prompt}`; `restore --json` is
   a session is currently working in is blocked (exit 3) by design: the tool
   prints the `--apply` command to run in a separate terminal after quitting
   Claude.
-- **Rollback.** If an apply fails midway, rollback of `~/.claude.json` and
-  `history.jsonl` is logical: it undoes only what claude-mv changed and keeps
-  edits other Claude windows made in the meantime.
+- **Shared files are undone logically.** `~/.claude.json` and
+  `history.jsonl` are written by every Claude window, during and after the
+  apply. Before replacing either, claude-mv records in the backup manifest
+  exactly what it changes (the re-keyed `.projects` keys; the rewritten
+  history lines with their original bytes). Rollback and `restore` reverse
+  only that on the current files: history lines appended since, new
+  projects, trust or MCP settings added since all survive. A shared file the
+  apply never wrote is left alone.
+- **Rollback.** If an apply fails midway, it rolls back automatically
+  (folder renamed back, created dirs removed, files restored, shared files
+  undone logically) and says so; exit 1. If a shared file cannot be undone
+  exactly, it is left as is and the message says to review, then run
+  `claude-mv restore ID --force`. If the rollback itself fails, the message
+  says "rollback FAILED" and gives that command.
 - **`restore`.** Verifies against the manifest and puts everything back,
-  moving the folder back too. It refuses (exit 1, listing the paths) if files
-  changed since the apply, unless `--force`; `~/.claude.json` is exempt from
-  that check because live Claude windows rewrite it constantly. After a hard
-  crash (SIGKILL, power loss) run `claude-mv restore` yourself: it
-  byte-restores `~/.claude.json` and `history.jsonl` from the backup, which
-  can discard edits made after the crash.
+  moving the folder back too, with the shared files undone logically as
+  above, so a plain `claude-mv restore` works after normal Claude use. It
+  refuses (exit 1, listing the paths) if other backed-up files changed since
+  the apply, and it refuses if a shared file can no longer be undone exactly
+  (for example `history.jsonl` was rewritten rather than appended to, or the
+  moved `.projects` keys were edited). In both cases `--force` overrides:
+  such a shared file is then restored byte-for-byte from the backup, which
+  discards every change made to it since the apply, and restore prints a
+  `WARNING:` line naming it. After a hard crash (SIGKILL, power loss) run
+  `claude-mv restore`; the manifest's progress record makes that work.
+- **Interrupts.** Ctrl-C, SIGTERM and SIGHUP during an apply do not kill it
+  mid-step: it stops at the next step or file boundary, rolls back, prints
+  "interrupted" with the backup id and exits 1 (an interrupt after the last
+  step leaves the completed apply in place). During `restore` an interrupt
+  is held until the restore finishes.
+- **One at a time.** An apply or restore holds an exclusive lock on
+  `~/.claude/.claude-mv/backups/.lock`; a second claude-mv refuses with
+  "another claude-mv apply or restore is running" (exit 1).
+- **Re-checked at apply time.** The live-session guard and the set of
+  affected project dirs are checked again just before the backup, since a
+  session may start while you read the `Proceed?` prompt.
 
 ### Known limitations
 
@@ -247,13 +283,17 @@ The skill is embedded in the binary and carries its version; re-running
 overwrites it. Then ask Claude to rename a folder, or use `/claude-mv`. Claude
 will:
 
-1. Run `claude-mv FROM TO --json` and summarize the plan.
+1. Run `claude-mv FROM TO --json` and summarize the plan, including every
+   blocker and warning.
 2. On exit 3 (the usual case when renaming the folder you are working in), not
    apply, and instead print the exact `claude-mv FROM TO --apply` command for
-   you to run in a separate terminal after quitting Claude.
+   you to run in a separate terminal after quitting Claude (with the plan's
+   session ids as `--session` flags, never `--grep`, and quoted paths).
 3. On exit 2 or 4, explain and stop.
 4. On exit 0, ask you to confirm, then run `claude-mv FROM TO --apply --yes
    --json` and report the backup id and resume hint.
+5. On exit 1, re-plan and retry once if `.claude.json` changed meanwhile;
+   if the rollback failed, show you the `restore --force` command and stop.
 
 It never uses `--pick` (no TTY), and uses `--force` on restore only after you
 have reviewed the changed paths.

@@ -119,6 +119,20 @@ SID=$(sed -n 's/.*"backup_id": "\([^"]*\)".*/\1/p' "$TMP/sess.json")
 CM restore "$SID" > /dev/null || fail "session restore failed"
 same_as_snap "after session restore"
 
+step "restore keeps later Claude edits (history line, new .claude.json project)"
+sleep 1
+set +e; CM "$ALPHA" "$BETA" --apply --yes --json > "$TMP/apply2.json" 2> "$TMP/apply2.err"; rc=$?; set -e
+[ "$rc" -eq 0 ] || { cat "$TMP/apply2.err" >&2; fail "second apply exited $rc"; }
+B2=$(sed -n 's/.*"backup_id": "\([^"]*\)".*/\1/p' "$TMP/apply2.json")
+printf '{"display":"later","project":"%s","sessionId":"g2"}\n' "$GAMMA" >> "$CDIR/history.jsonl"
+sed 's|"projects": {|"projects": {"/later/trusted": {"hasTrustDialogAccepted": true},|' "$CJSON" > "$TMP/cj.new" && cat "$TMP/cj.new" > "$CJSON"
+CM restore "$B2" > /dev/null 2> "$TMP/restore2.err" || { cat "$TMP/restore2.err" >&2; fail "plain restore refused after normal Claude activity"; }
+grep -q '"display":"later"' "$CDIR/history.jsonl" || fail "restore dropped a later history line"
+grep -q '"/later/trusted"' "$CJSON" || fail "restore dropped a later .claude.json project"
+grep -q "\"$ALPHA\": {" "$CJSON" && ! grep -q "\"$BETA\"" "$CJSON" || fail ".claude.json keys not moved back"
+grep -q "\"project\":\"$ALPHA\"" "$CDIR/history.jsonl" || fail "history lines not moved back"
+[ -d "$ALPHA/src" ] && [ ! -e "$BETA" ] || fail "folder not moved back"
+
 step "install-skill --dir"
 "$BIN" install-skill --dir "$TMP/skilldir" > /dev/null || fail "install-skill failed"
 [ -s "$TMP/skilldir/skills/claude-mv/SKILL.md" ] || fail "SKILL.md missing"
