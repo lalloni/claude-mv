@@ -46,6 +46,14 @@ type Entry struct {
 // FolderMove records a project-folder rename performed by apply.
 type FolderMove struct{ From, To string }
 
+// CaseTempPath is the temporary sibling name a case-only rename passes
+// through, in either direction: ".<base of To>.claude-mv-case" next to To.
+// Apply and Restore both use it, so Restore can recover a folder left there
+// by a kill between the two renames.
+func (m FolderMove) CaseTempPath() string {
+	return filepath.Join(filepath.Dir(m.To), "."+filepath.Base(m.To)+".claude-mv-case")
+}
+
 // Manifest is the backup's table of contents. Applied is set by RecordApplied;
 // before that, Restore does not check for modifications (the apply never
 // finished, so there is nothing of the user's to protect).

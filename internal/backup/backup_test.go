@@ -484,3 +484,77 @@ func TestRestoreRenamesCaseOnlyFolderBack(t *testing.T) {
 		t.Fatal("content lost")
 	}
 }
+
+func TestRestoreSkippingLeavesSkippedPaths(t *testing.T) {
+	l, root := layout(t)
+	a, s := filepath.Join(root, "a"), filepath.Join(root, "s")
+	c, sc := filepath.Join(root, "c"), filepath.Join(root, "sc")
+	write(t, a, "orig-a")
+	write(t, s, "orig-s")
+	b, err := Create(l, "20261130T174100Z", []string{a, s}, []string{c, sc}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.RecordApplied(); err != nil {
+		t.Fatal(err)
+	}
+	write(t, a, "changed-a")
+	write(t, s, "changed-s")
+	write(t, c, "created-c")
+	write(t, sc, "created-sc")
+
+	// Without force, a skipped path is not part of the modification check.
+	if err := RestoreSkipping(l, b.ID, false, []string{s, sc}); !errors.Is(err, ErrModifiedSinceApply) {
+		t.Fatalf("err %v", err)
+	}
+	if err := RestoreSkipping(l, b.ID, true, []string{s, sc}); err != nil {
+		t.Fatal(err)
+	}
+	if read(t, a) != "orig-a" || exists(c) {
+		t.Fatal("unskipped paths not restored")
+	}
+	if read(t, s) != "changed-s" || read(t, sc) != "created-sc" {
+		t.Fatal("skipped paths touched")
+	}
+}
+
+func TestRestoreSkippingIgnoresOnlySkippedInCheck(t *testing.T) {
+	l, root := layout(t)
+	s := filepath.Join(root, "s")
+	write(t, s, "orig")
+	b, err := Create(l, "20261130T174100Z", []string{s}, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.RecordApplied(); err != nil {
+		t.Fatal(err)
+	}
+	write(t, s, "user work")
+	if err := RestoreSkipping(l, b.ID, false, []string{s}); err != nil {
+		t.Fatal(err)
+	}
+	if read(t, s) != "user work" {
+		t.Fatal("skipped path restored")
+	}
+}
+
+func TestRestoreRecognizesCaseRenameTempName(t *testing.T) {
+	l, root := layout(t)
+	work := filepath.Join(root, "work")
+	mv := FolderMove{From: filepath.Join(work, "Foo"), To: filepath.Join(work, "foo")}
+	if got, want := mv.CaseTempPath(), filepath.Join(work, ".foo.claude-mv-case"); got != want {
+		t.Fatalf("temp %s want %s", got, want)
+	}
+	// Killed between the two renames of a case-only move: only the temp exists.
+	write(t, filepath.Join(mv.CaseTempPath(), "x"), "x")
+	b, err := Create(l, "20261130T174100Z", nil, nil, &mv, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Restore(l, b.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := names(t, work); len(got) != 1 || got[0] != "Foo" {
+		t.Fatalf("names %v", got)
+	}
+}

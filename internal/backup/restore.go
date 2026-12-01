@@ -34,8 +34,19 @@ func (e *ModifiedSinceApplyError) Is(target error) bool { return target == ErrMo
 // copy matches its digest, nothing was modified since apply (unless force),
 // and the folder move can be reversed. Then the folder is renamed back,
 // created paths are removed and backed-up paths are put back via a temp
-// copy and rename.
+// copy and rename. Restore puts every path back byte-for-byte; see
+// RestoreSkipping for leaving shared files to the caller.
 func Restore(l claudestate.Layout, id string, force bool) error {
+	return RestoreSkipping(l, id, force, nil)
+}
+
+// RestoreSkipping is Restore except that entries whose path is in skip are
+// left exactly as they are: not checked for modification, not deleted and
+// not restored. Apply uses it to undo files that other programs write
+// concurrently (history.jsonl, ~/.claude.json) logically instead of by bytes.
+// A user-run restore (Restore) after a killed apply still restores those
+// files byte-for-byte, dropping concurrent changes made to them since.
+func RestoreSkipping(l claudestate.Layout, id string, force bool, skip []string) error {
 	if err := validID(id); err != nil {
 		return err
 	}
@@ -49,6 +60,17 @@ func Restore(l claudestate.Layout, id string, force bool) error {
 			return fmt.Errorf("%w: bad path %q in manifest", ErrCorruptBackup, e.Path)
 		}
 	}
+	skipSet := map[string]bool{}
+	for _, p := range skip {
+		skipSet[filepath.Clean(p)] = true
+	}
+	kept := m.Entries[:0:0]
+	for _, e := range m.Entries {
+		if !skipSet[e.Path] {
+			kept = append(kept, e)
+		}
+	}
+	m.Entries = kept
 	if mv := m.FolderMove; mv != nil && (!cleanAbs(mv.From) || !cleanAbs(mv.To)) {
 		return fmt.Errorf("%w: bad folder move in manifest", ErrCorruptBackup)
 	}
@@ -73,10 +95,13 @@ func Restore(l claudestate.Layout, id string, force bool) error {
 		}
 	}
 
-	renameBack, caseOnly := false, false
+	renameBack, caseOnly, fromTemp := false, false, false
 	if mv := m.FolderMove; mv != nil {
 		toExists, from := pathExists(mv.To), pathExists(mv.From)
 		switch {
+		case !toExists && !from && pathExists(mv.CaseTempPath()):
+			// Killed between the two renames of a case-only move.
+			fromTemp = true
 		case toExists && from && sameFile(mv.To, mv.From):
 			// Case-only rename on a case-insensitive filesystem: both names
 			// resolve to one directory; rename back unless it already has
@@ -91,12 +116,20 @@ func Restore(l claudestate.Layout, id string, force bool) error {
 		case toExists:
 			renameBack = true
 		case !from:
-			return fmt.Errorf("neither %s nor %s exists", mv.From, mv.To)
+			return fmt.Errorf("neither %s nor %s (nor %s) exists", mv.From, mv.To, mv.CaseTempPath())
 		}
 	}
 
+	if fromTemp {
+		if err := os.Rename(m.FolderMove.CaseTempPath(), m.FolderMove.From); err != nil {
+			return fmt.Errorf("rename folder back from %s: %w", m.FolderMove.CaseTempPath(), err)
+		}
+		if err := syncParents(m.FolderMove.From); err != nil {
+			return err
+		}
+	}
 	if renameBack {
-		if err := renameFolder(m.FolderMove.To, m.FolderMove.From, caseOnly); err != nil {
+		if err := renameFolder(*m.FolderMove, caseOnly); err != nil {
 			return fmt.Errorf("rename folder back: %w", err)
 		}
 		if err := syncParents(m.FolderMove.To, m.FolderMove.From); err != nil {
@@ -167,20 +200,23 @@ func modifiedPaths(m *Manifest) ([]string, error) {
 	return changed, nil
 }
 
-// renameFolder renames from to to; a case-only rename goes through a
-// temporary sibling name, since a case-insensitive filesystem may treat a
+// renameFolder renames mv.To back to mv.From; a case-only rename goes
+// through mv.CaseTempPath(), since a case-insensitive filesystem may treat a
 // direct rename as a no-op.
-func renameFolder(from, to string, caseOnly bool) error {
+func renameFolder(mv FolderMove, caseOnly bool) error {
 	if !caseOnly {
-		return os.Rename(from, to)
+		return os.Rename(mv.To, mv.From)
 	}
-	tmp := filepath.Join(filepath.Dir(to), "."+filepath.Base(to)+".claude-mv-case")
-	if err := os.Rename(from, tmp); err != nil {
-		return err
+	tmp := mv.CaseTempPath()
+	if pathExists(tmp) {
+		return fmt.Errorf("temporary name %s is in use", tmp)
 	}
-	if err := os.Rename(tmp, to); err != nil {
-		_ = os.Rename(tmp, from)
-		return err
+	if err := os.Rename(mv.To, tmp); err != nil {
+		return fmt.Errorf("via %s: %w", tmp, err)
+	}
+	if err := os.Rename(tmp, mv.From); err != nil {
+		_ = os.Rename(tmp, mv.To)
+		return fmt.Errorf("via %s: %w", tmp, err)
 	}
 	return nil
 }
