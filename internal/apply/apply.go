@@ -11,6 +11,11 @@
 // The backup's applied baseline (backup.RecordApplied) is recorded before the
 // first change and again after every changing step, so after a hard crash a
 // plain `restore` (without force) returns to the original state.
+//
+// Rollback inside Apply undoes history.jsonl and ~/.claude.json logically
+// (see rollback), because other Claude windows write them while apply runs.
+// A user-run restore after a killed apply cannot do that: it puts both back
+// byte-for-byte, dropping whatever was written to them since the backup.
 package apply
 
 import (
@@ -109,8 +114,11 @@ type applier struct {
 	sess                           sessionMove
 	runRecords                     []string
 	claudeJSON                     string // resolved path; "" when not rewritten
+	history                        string // resolved history.jsonl; "" when absent
 
 	written []written
+	hist    histWrite   // what rewrite_history wrote
+	cj      claudeWrite // what rewrite_claude_json wrote
 }
 
 // Apply executes p against the state in l. It refuses a nil plan and a plan
@@ -145,10 +153,11 @@ func Apply(p *plan.Plan, l claudestate.Layout, f Faults, now time.Time) (*Result
 	if err := a.prepareRunRecords(); err != nil {
 		return nil, err
 	}
-	if st, err := os.Lstat(l.HistoryPath()); err == nil && st.Mode().IsRegular() {
-		a.existing = append(a.existing, l.HistoryPath())
-	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if a.history, err = resolveRegular(l.HistoryPath()); err != nil {
 		return nil, err
+	}
+	if a.history != "" {
+		a.existing = append(a.existing, a.history)
 	}
 
 	a.b, err = backup.Create(l, a.id, a.existing, a.willCreate, a.move, a.volatile)
@@ -202,12 +211,57 @@ func (a *applier) run() (*Result, error) {
 	return a.res, nil
 }
 
-// rollback restores everything from the backup and wraps cause.
+// rollback restores everything from the backup and wraps cause. The files
+// other Claude windows write concurrently are undone logically instead of
+// by bytes, so their concurrent changes survive: history.jsonl gets the
+// original bytes back only on the lines apply changed, and ~/.claude.json is
+// left alone if apply never wrote it, restored if unchanged since, and
+// re-keyed back otherwise.
 func (a *applier) rollback(cause error) (*Result, error) {
-	if err := backup.Restore(a.l, a.id, true); err != nil {
-		return a.res, fmt.Errorf("%w; rollback FAILED: %v (backup %s is kept: run `claude-mv restore %s --force`)", cause, err, a.id, a.id)
+	var skip []string
+	if a.history != "" {
+		skip = append(skip, a.history)
 	}
-	return a.res, fmt.Errorf("%w; rolled back from backup %s", cause, a.id)
+	if a.claudeJSON != "" {
+		skip = append(skip, a.claudeJSON)
+	}
+	rerr := backup.RestoreSkipping(a.l, a.id, true, skip)
+	var notes []string
+	for _, n := range []string{a.undoHistory(), a.undoClaudeJSON()} {
+		if n != "" {
+			notes = append(notes, n)
+		}
+	}
+	note := ""
+	if len(notes) > 0 {
+		note = " (note: " + strings.Join(notes, "; ") + ")"
+	}
+	if rerr != nil {
+		return a.res, fmt.Errorf("%w; rollback FAILED: %v%s (backup %s is kept: run `claude-mv restore %s --force`)", cause, rerr, note, a.id, a.id)
+	}
+	return a.res, fmt.Errorf("%w; rolled back from backup %s%s", cause, a.id, note)
+}
+
+// resolveRegular returns p with symlinks resolved, or "" if p does not
+// exist. The target must be a regular file.
+func resolveRegular(p string) (string, error) {
+	if _, err := os.Lstat(p); errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	} else if err != nil {
+		return "", err
+	}
+	r, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		return "", fmt.Errorf("resolve %s: %w", p, err)
+	}
+	st, err := os.Lstat(r)
+	if err != nil {
+		return "", err
+	}
+	if !st.Mode().IsRegular() {
+		return "", fmt.Errorf("%s is not a regular file", p)
+	}
+	return r, nil
 }
 
 // prepareRunRecords selects the sessions/*.json files the apply rewrites.
@@ -251,46 +305,6 @@ func (a *applier) rewriteRunRecord(data []byte) ([]byte, bool) {
 	return jsonedit.RewriteField(data, "cwd", a.rewrite)
 }
 
-func (a *applier) rewriteHistory() error {
-	path := a.l.HistoryPath()
-	st, err := os.Lstat(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if !st.Mode().IsRegular() {
-		return fmt.Errorf("%s is not a regular file", path)
-	}
-	in, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	var keep func([]byte) bool
-	if a.chosen != nil {
-		keep = func(line []byte) bool {
-			id, ok := jsonedit.StringField(line, "sessionId")
-			return ok && a.chosen[id]
-		}
-	}
-	var out bytes.Buffer
-	n, stats, err := rewriteJSONL(in, &out, "project", keep, a.rewrite)
-	if err != nil {
-		return err
-	}
-	if n == 0 {
-		return nil
-	}
-	if err := jsonedit.AtomicWriteFile(path, out.Bytes(), st.Mode().Perm()); err != nil {
-		return err
-	}
-	a.res.HistoryRewrites = n
-	a.written = append(a.written, written{path: path, jsonl: true, stats: stats})
-	return syncDir(filepath.Dir(path))
-}
-
 func (a *applier) rewriteRunRecords() error {
 	for _, p := range a.runRecords {
 		st, err := os.Lstat(p)
@@ -328,16 +342,18 @@ func (a *applier) renameFolder() error {
 	}
 	from, to := a.move.From, a.move.To
 	if a.caseOnlyFolder {
-		tmp := filepath.Join(filepath.Dir(to), "."+filepath.Base(to)+".claude-mv-case")
+		tmp := a.move.CaseTempPath() // restore recognizes it after a kill
 		if exists(tmp) {
 			return fmt.Errorf("temporary name %s is in use", tmp)
 		}
 		if err := os.Rename(from, tmp); err != nil {
-			return err
+			return fmt.Errorf("rename %s via %s: %w", from, tmp, err)
 		}
 		if err := os.Rename(tmp, to); err != nil {
-			_ = os.Rename(tmp, from)
-			return err
+			if uerr := os.Rename(tmp, from); uerr != nil {
+				return fmt.Errorf("rename %s via %s: %w (and undo failed, the folder is at %s: %v)", from, tmp, err, tmp, uerr)
+			}
+			return fmt.Errorf("rename %s via %s: %w", from, tmp, err)
 		}
 	} else {
 		// os.Rename would silently replace an empty directory at TO.
@@ -360,6 +376,9 @@ func (a *applier) renameFolder() error {
 
 // verify re-reads every written file and checks the folder move.
 func (a *applier) verify() error {
+	if err := a.verifyHistory(); err != nil {
+		return err
+	}
 	for _, w := range a.written {
 		if w.jsonl {
 			got, err := statFile(w.path)
@@ -392,10 +411,14 @@ func (a *applier) verify() error {
 		if st, err := os.Stat(a.move.To); err != nil || !st.IsDir() {
 			return fmt.Errorf("folder %s missing after rename", a.move.To)
 		}
-		if ok, err := hasExactName(a.move.To); err != nil || !ok {
+		if ok, err := hasExactName(a.move.To); err != nil {
+			return err
+		} else if !ok {
 			return fmt.Errorf("folder %s missing after rename", a.move.To)
 		}
-		if ok, err := hasExactName(a.move.From); err != nil || ok {
+		if ok, err := hasExactName(a.move.From); err != nil {
+			return err
+		} else if ok {
 			return fmt.Errorf("folder %s still present after rename", a.move.From)
 		}
 	}

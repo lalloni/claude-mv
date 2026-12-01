@@ -2,33 +2,67 @@ package apply
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
+	"time"
 
 	"claude-mv/internal/jsonedit"
 	"claude-mv/internal/plan"
 )
 
-// rewriteClaudeJSON re-keys ~/.claude.json .projects (directory mode). It
-// re-checks the file against the plan's hash just before replacing it.
+// claudeWrite records what rewrite_claude_json wrote, for undo.
+type claudeWrite struct {
+	wrote bool
+	orig  []byte // pre-apply bytes
+	mode  fs.FileMode
+	mtime time.Time
+	sum   [32]byte // sha256 of the bytes written
+}
+
+// checkClaudeJSON fails with ErrClaudeJSONChanged unless data's sha256 is want.
+func checkClaudeJSON(data []byte, want string) error {
+	sum := sha256.Sum256(data)
+	if hex.EncodeToString(sum[:]) != want {
+		return ErrClaudeJSONChanged
+	}
+	return nil
+}
+
+// readClaudeJSON reads path, mapping a missing file to ErrClaudeJSONChanged.
+func readClaudeJSON(path string) ([]byte, os.FileInfo, error) {
+	st, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil, fmt.Errorf("%w (it no longer exists)", ErrClaudeJSONChanged)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	return data, st, nil
+}
+
+// rewriteClaudeJSON re-keys ~/.claude.json .projects (directory mode). The
+// bytes it re-keys are the bytes it checks against the plan's hash.
 func (a *applier) rewriteClaudeJSON() error {
 	if a.claudeJSON == "" {
 		return nil
 	}
-	if err := checkClaudeJSON(a.claudeJSON, a.p.ClaudeJSONSHA256); err != nil {
-		return err
-	}
-	st, err := os.Stat(a.claudeJSON)
+	data, st, err := readClaudeJSON(a.claudeJSON)
 	if err != nil {
 		return err
 	}
-	data, err := os.ReadFile(a.claudeJSON)
-	if err != nil {
+	if err := checkClaudeJSON(data, a.p.ClaudeJSONSHA256); err != nil {
 		return err
 	}
 	out, err := rekeyProjects(data, a.p.KeyMoves)
@@ -38,8 +72,50 @@ func (a *applier) rewriteClaudeJSON() error {
 	if err := jsonedit.AtomicWriteFile(a.claudeJSON, out, st.Mode().Perm()); err != nil {
 		return err
 	}
+	a.cj = claudeWrite{wrote: true, orig: data, mode: st.Mode().Perm(), mtime: st.ModTime(), sum: sha256.Sum256(out)}
 	a.res.KeyMoves = len(a.p.KeyMoves)
 	return syncDir(filepath.Dir(a.claudeJSON))
+}
+
+// undoClaudeJSON reverses rewrite_claude_json logically. If apply never
+// wrote the file it is left alone; if it still holds what apply wrote the
+// original bytes (and mtime) are put back; if it changed since, the keys are
+// re-keyed back in the current bytes so concurrent edits survive. When that
+// is ambiguous the file is left as is and a note is returned.
+func (a *applier) undoClaudeJSON() string {
+	if !a.cj.wrote {
+		return ""
+	}
+	p := a.claudeJSON
+	cur, err := os.ReadFile(p)
+	if err != nil {
+		return fmt.Sprintf("could not undo %s: %v", p, err)
+	}
+	if sha256.Sum256(cur) == a.cj.sum {
+		if err := jsonedit.AtomicWriteFile(p, a.cj.orig, a.cj.mode); err != nil {
+			return fmt.Sprintf("could not undo %s: %v", p, err)
+		}
+		if err := os.Chtimes(p, a.cj.mtime, a.cj.mtime); err != nil {
+			return fmt.Sprintf("restored %s but not its mtime: %v", p, err)
+		}
+		return ""
+	}
+	back := make([]plan.KeyMove, len(a.p.KeyMoves))
+	for i, m := range a.p.KeyMoves {
+		back[i] = plan.KeyMove{From: m.To, To: m.From}
+	}
+	out, err := rekeyProjects(cur, back)
+	if err != nil {
+		return fmt.Sprintf("%s changed during the apply and could not be re-keyed back (%v); it was left as is, so its projects keys may still name %s", p, err, a.p.To)
+	}
+	st, err := os.Stat(p)
+	if err != nil {
+		return fmt.Sprintf("could not undo %s: %v", p, err)
+	}
+	if err := jsonedit.AtomicWriteFile(p, out, st.Mode().Perm()); err != nil {
+		return fmt.Sprintf("could not undo %s: %v", p, err)
+	}
+	return ""
 }
 
 // rekeyProjects renames keys of the top-level "projects" object of doc.

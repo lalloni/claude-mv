@@ -213,6 +213,23 @@ func snapshot(t *testing.T, root string) map[string]node {
 	return out
 }
 
+// sameTreeExcept is sameTree ignoring the given relative paths.
+func sameTreeExcept(t *testing.T, want, got map[string]node, except ...string) {
+	t.Helper()
+	w, g := map[string]node{}, map[string]node{}
+	for k, v := range want {
+		w[k] = v
+	}
+	for k, v := range got {
+		g[k] = v
+	}
+	for _, e := range except {
+		delete(w, e)
+		delete(g, e)
+	}
+	sameTree(t, w, g)
+}
+
 func sameTree(t *testing.T, want, got map[string]node) {
 	t.Helper()
 	var diffs []string
@@ -498,10 +515,208 @@ func TestApplyAbortsWhenClaudeJSONChanged(t *testing.T) {
 		if !errors.Is(err, apply.ErrClaudeJSONChanged) || !strings.Contains(err.Error(), "rolled back") {
 			t.Fatalf("err %v", err)
 		}
-		// Rollback restores the pre-apply .claude.json (the concurrent edit is
-		// lost, as documented) and everything else.
-		sameTree(t, before, snapshot(t, w.base))
+		// Apply never wrote .claude.json, so the concurrent edit survives the
+		// rollback; everything else is back as it was.
+		edited := readFile(t, w.f.Layout.ClaudeJSON)
+		if !strings.Contains(edited, `"/other"`) {
+			t.Fatalf("concurrent edit lost: %s", edited)
+		}
+		sameTreeExcept(t, before, snapshot(t, w.base), ".claude.json")
 	})
+}
+
+// failAt returns a Faults hook failing after step and running edit (if
+// any) after editAt.
+func failAt(step, editAt string, edit func()) apply.Faults {
+	return apply.Faults{After: func(s string) error {
+		if s == editAt && edit != nil {
+			edit()
+		}
+		if s == step {
+			return errors.New("injected failure")
+		}
+		return nil
+	}}
+}
+
+func TestRollbackClaudeJSONLogically(t *testing.T) {
+	t.Run("never written: left alone", func(t *testing.T) {
+		w := newDirWorld(t)
+		p := dirPlan(t, w, false)
+		before := snapshot(t, w.base)
+		var edited string
+		_, err := apply.Apply(p, w.f.Layout, failAt("rewrite_history", "copy_slugs", func() {
+			w.f.SetClaudeJSON(w.from, w.sub, w.sibling, "/concurrent")
+			edited = readFile(t, w.f.Layout.ClaudeJSON)
+		}), now)
+		if err == nil || !strings.Contains(err.Error(), "rolled back") {
+			t.Fatalf("err %v", err)
+		}
+		eq(t, ".claude.json", readFile(t, w.f.Layout.ClaudeJSON) == edited, true)
+		sameTreeExcept(t, before, snapshot(t, w.base), ".claude.json")
+	})
+	t.Run("written and unchanged: original bytes", func(t *testing.T) {
+		w := newDirWorld(t)
+		p := dirPlan(t, w, false)
+		before := snapshot(t, w.base)
+		_, err := apply.Apply(p, w.f.Layout, failAt("rename_folder", "", nil), now)
+		if err == nil || !strings.Contains(err.Error(), "rolled back") {
+			t.Fatalf("err %v", err)
+		}
+		sameTree(t, before, snapshot(t, w.base)) // bytes, mode and mtime
+	})
+	t.Run("written then changed: re-keyed back, edit kept", func(t *testing.T) {
+		w := newDirWorld(t)
+		p := dirPlan(t, w, false)
+		orig := readFile(t, w.f.Layout.ClaudeJSON)
+		before := snapshot(t, w.base)
+		_, err := apply.Apply(p, w.f.Layout, failAt("rename_folder", "rewrite_claude_json", func() {
+			cur := readFile(t, w.f.Layout.ClaudeJSON)
+			w.f.WriteFile(w.f.Layout.ClaudeJSON, strings.Replace(cur, `"numStartups": 1`, `"numStartups": 2`, 1))
+		}), now)
+		if err == nil || !strings.Contains(err.Error(), "rolled back") || strings.Contains(err.Error(), "note:") {
+			t.Fatalf("err %v", err)
+		}
+		want := strings.Replace(orig, `"numStartups": 1`, `"numStartups": 2`, 1)
+		eq(t, ".claude.json", readFile(t, w.f.Layout.ClaudeJSON), want)
+		sameTreeExcept(t, before, snapshot(t, w.base), ".claude.json")
+	})
+	t.Run("written then changed ambiguously: left as is with a note", func(t *testing.T) {
+		w := newDirWorld(t)
+		p := dirPlan(t, w, false)
+		before := snapshot(t, w.base)
+		var edited string
+		_, err := apply.Apply(p, w.f.Layout, failAt("rename_folder", "rewrite_claude_json", func() {
+			// Claude re-created the FROM key next to the moved one.
+			w.f.SetClaudeJSON(w.to, filepath.Join(w.to, "sub"), w.sibling, w.from)
+			edited = readFile(t, w.f.Layout.ClaudeJSON)
+		}), now)
+		if err == nil || !strings.Contains(err.Error(), "rolled back") || !strings.Contains(err.Error(), "left as is") {
+			t.Fatalf("err %v", err)
+		}
+		eq(t, ".claude.json", readFile(t, w.f.Layout.ClaudeJSON) == edited, true)
+		sameTreeExcept(t, before, snapshot(t, w.base), ".claude.json")
+	})
+}
+
+func historyLine(project, sessionID string) string {
+	b, _ := json.Marshal(map[string]any{"display": "late", "project": project, "sessionId": sessionID})
+	return string(b) + "\n"
+}
+
+func appendFile(t *testing.T, p, s string) {
+	t.Helper()
+	fh, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fh.Close()
+	if _, err := fh.WriteString(s); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHistoryConcurrentAppendSurvivesApply(t *testing.T) {
+	w := newDirWorld(t)
+	p := dirPlan(t, w, false)
+	h := w.f.Layout.HistoryPath()
+	calls := 0
+	defer apply.SetBeforeRename(func(string) {
+		calls++
+		switch calls {
+		case 1: // a full matching line, then half of another
+			appendFile(t, h, historyLine(w.from, "late1")+`{"display":"half","project":"`+w.from+`"`)
+		case 2: // the other half
+			appendFile(t, h, `,"sessionId":"late2"}`+"\n"+historyLine("/elsewhere2", "late3"))
+		}
+	})()
+	res, err := apply.Apply(p, w.f.Layout, apply.Faults{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newSub := filepath.Join(w.to, "sub")
+	eq(t, "history", fieldValues(t, h, "project"), []string{w.to, newSub, w.sibling, "/elsewhere", w.to, w.to, "/elsewhere2"})
+	eq(t, "rewrites", res.HistoryRewrites, 4)
+}
+
+func TestHistoryThatKeepsGrowingRollsBack(t *testing.T) {
+	w := newDirWorld(t)
+	p := dirPlan(t, w, false)
+	h := w.f.Layout.HistoryPath()
+	before := snapshot(t, w.base)
+	orig := readFile(t, h)
+	var appended strings.Builder
+	defer apply.SetBeforeRename(func(string) {
+		l := historyLine(w.from, "busy")
+		appended.WriteString(l)
+		appendFile(t, h, l)
+	})()
+	_, err := apply.Apply(p, w.f.Layout, apply.Faults{}, now)
+	if err == nil || !strings.Contains(err.Error(), "kept growing") || !strings.Contains(err.Error(), "rolled back") {
+		t.Fatalf("err %v", err)
+	}
+	eq(t, "history", readFile(t, h), orig+appended.String())
+	sameTreeExcept(t, before, snapshot(t, w.base), ".claude/history.jsonl")
+}
+
+func TestHistoryRollbackKeepsConcurrentAppends(t *testing.T) {
+	for _, mode := range []string{"dir", "session"} {
+		t.Run(mode, func(t *testing.T) {
+			w, p := modeWorld(t, mode)
+			h := w.f.Layout.HistoryPath()
+			before := snapshot(t, w.base)
+			orig := readFile(t, h)
+			late := historyLine(w.from, "s1") + historyLine(w.to, "late")
+			_, err := apply.Apply(p, w.f.Layout, failAt("rewrite_run_records", "rewrite_run_records", func() {
+				appendFile(t, h, late)
+			}), now)
+			if err == nil || !strings.Contains(err.Error(), "rolled back") || strings.Contains(err.Error(), "note:") {
+				t.Fatalf("err %v", err)
+			}
+			// Changed lines reversed byte-for-byte; appended lines untouched.
+			eq(t, "history", readFile(t, h), orig+late)
+			sameTreeExcept(t, before, snapshot(t, w.base), ".claude/history.jsonl")
+		})
+	}
+}
+
+func TestHistoryRewrittenByOtherProgramLeftWithNote(t *testing.T) {
+	w := newDirWorld(t)
+	p := dirPlan(t, w, false)
+	h := w.f.Layout.HistoryPath()
+	_, err := apply.Apply(p, w.f.Layout, failAt("rewrite_run_records", "rewrite_run_records", func() {
+		w.f.WriteFile(h, historyLine("/compacted", "x"))
+	}), now)
+	if err == nil || !strings.Contains(err.Error(), "left as is") {
+		t.Fatalf("err %v", err)
+	}
+	eq(t, "history", fieldValues(t, h, "project"), []string{"/compacted"})
+}
+
+func TestApplySymlinkedHistory(t *testing.T) {
+	w := newDirWorld(t)
+	h := w.f.Layout.HistoryPath()
+	real := filepath.Join(w.base, "dotfiles", "history.jsonl")
+	mkdir(t, filepath.Dir(real))
+	if err := os.Rename(h, real); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, h); err != nil {
+		t.Fatal(err)
+	}
+	p := dirPlan(t, w, false)
+	before := snapshot(t, w.base)
+	if _, err := apply.Apply(p, w.f.Layout, failAt("verify", "", nil), now); err == nil {
+		t.Fatal("expected failure")
+	}
+	sameTree(t, before, snapshot(t, w.base))
+	if _, err := apply.Apply(p, w.f.Layout, apply.Faults{}, now.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if l, err := os.Readlink(h); err != nil || l != real {
+		t.Fatalf("link replaced: %q %v", l, err)
+	}
+	eq(t, "history", fieldValues(t, real, "project")[0], w.to)
 }
 
 func TestClaudeJSONUnknownFieldsRoundTrip(t *testing.T) {
@@ -550,19 +765,42 @@ func TestStepsRunInOrder(t *testing.T) {
 	}
 }
 
+// crashWorlds are the setups the crash table runs every step against.
+var crashWorlds = []string{"dir", "dir-nomv", "dir-merge", "dir-empty-dest", "dir-no-claude-json", "session"}
+
 func modeWorld(t *testing.T, mode string) (*world, *plan.Plan) {
 	t.Helper()
-	if mode == "dir" {
-		w := newDirWorld(t)
-		return w, dirPlan(t, w, false)
+	if mode == "session" {
+		w := newSessionWorld(t)
+		return w, sessionPlan(t, w, "s1", "s2")
 	}
-	w := newSessionWorld(t)
-	return w, sessionPlan(t, w, "s1", "s2")
+	w := newDirWorld(t)
+	noMv := false
+	switch mode {
+	case "dir-nomv": // folder already renamed by the user
+		if err := os.Rename(w.from, w.to); err != nil {
+			t.Fatal(err)
+		}
+		noMv = true
+	case "dir-merge": // TO already has a project dir with its own session
+		w.f.AddProject(w.to, "t0")
+	case "dir-empty-dest":
+		mkdir(t, w.slugDir(w.to))
+	case "dir-no-claude-json":
+		if err := os.Remove(w.f.Layout.ClaudeJSON); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := dirPlan(t, w, noMv)
+	if mode == "dir-no-claude-json" && len(p.KeyMoves) != 0 {
+		t.Fatalf("key moves %+v", p.KeyMoves)
+	}
+	return w, p
 }
 
 func TestCrashAfterEveryStepIsRecoverable(t *testing.T) {
 	boom := errors.New("injected crash")
-	for _, mode := range []string{"dir", "session"} {
+	for _, mode := range crashWorlds {
 		for _, hard := range []bool{false, true} {
 			for _, step := range allSteps {
 				name := fmt.Sprintf("%s/rollback/%s", mode, step)
@@ -607,7 +845,7 @@ func TestCrashAfterEveryStepIsRecoverable(t *testing.T) {
 }
 
 func TestRestoreAfterSuccessfulApplyReturnsOriginalTree(t *testing.T) {
-	for _, mode := range []string{"dir", "session"} {
+	for _, mode := range crashWorlds {
 		t.Run(mode, func(t *testing.T) {
 			w, p := modeWorld(t, mode)
 			before := snapshot(t, w.base)
@@ -708,13 +946,13 @@ func TestApplyCaseOnlyRename(t *testing.T) {
 	}
 	before := snapshot(t, base)
 
-	for _, step := range []string{"copy_slugs", "rename_folder", "verify"} {
+	for i, step := range []string{"copy_slugs", "rename_folder", "verify"} {
 		_, err := apply.Apply(p, f.Layout, apply.Faults{After: func(s string) error {
 			if s == step {
 				return errors.New("boom")
 			}
 			return nil
-		}}, now.Add(time.Duration(len(step))*time.Second))
+		}}, now.Add(time.Duration(i+1)*time.Second))
 		if err == nil {
 			t.Fatal("expected failure")
 		}

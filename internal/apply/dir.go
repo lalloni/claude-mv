@@ -1,8 +1,6 @@
 package apply
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -59,8 +57,12 @@ func (a *applier) prepareDir() error {
 		if r, err := filepath.EvalSymlinks(path); err == nil {
 			path = r // write through a symlinked ~/.claude.json, keep the link
 		}
-		if err := checkClaudeJSON(path, a.p.ClaudeJSONSHA256); err != nil {
+		data, _, err := readClaudeJSON(path)
+		if err != nil {
 			return err
+		}
+		if err := checkClaudeJSON(data, a.p.ClaudeJSONSHA256); err != nil {
+			return err // fail fast, before any backup
 		}
 		a.claudeJSON = path
 		a.existing = append(a.existing, path)
@@ -78,22 +80,6 @@ func (a *applier) prepareDir() error {
 			return fmt.Errorf("TO %s already exists; re-run to plan again", to)
 		}
 		a.move = &backup.FolderMove{From: from, To: to}
-	}
-	return nil
-}
-
-// checkClaudeJSON fails with ErrClaudeJSONChanged unless path's sha256 is want.
-func checkClaudeJSON(path, want string) error {
-	data, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("%w (it no longer exists)", ErrClaudeJSONChanged)
-	}
-	if err != nil {
-		return err
-	}
-	sum := sha256.Sum256(data)
-	if hex.EncodeToString(sum[:]) != want {
-		return ErrClaudeJSONChanged
 	}
 	return nil
 }
