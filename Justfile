@@ -44,3 +44,7 @@ release:
     for os in darwin linux; do for arch in amd64 arm64; do
       GOOS=$os GOARCH=$arch go build -ldflags "-X main.version=$v" -o dist/claude-mv-$os-$arch .
     done; done
+
+# real-binary end-to-end check against a fake HOME in a temp dir
+smoke: build
+    scripts/smoke.sh ./claude-mv
