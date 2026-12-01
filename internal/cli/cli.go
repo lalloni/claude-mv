@@ -199,6 +199,7 @@ func runMove(args []string, in *bufio.Reader, stdout, stderr io.Writer, env Env)
 	if !doApply {
 		if c.json {
 			writeJSON(stdout, p)
+			printWarnings(stderr, p)
 		} else {
 			printPlan(stdout, p)
 			fmt.Fprintln(stdout, "Nothing changed. Re-run with --apply to perform it.")
@@ -206,7 +207,9 @@ func runMove(args []string, in *bufio.Reader, stdout, stderr io.Writer, env Env)
 		return 0
 	}
 
-	if !yes {
+	if yes {
+		printWarnings(stderr, p) // the prompt path prints them with the plan
+	} else {
 		printPlan(stderr, p)
 		fmt.Fprint(stderr, "Proceed? [y/N] ")
 		line, _ := in.ReadString('\n')

@@ -80,6 +80,8 @@ type Plan struct {
 	KeyMoves         []KeyMove `json:"key_moves"`
 	ClaudeJSONSHA256 string    `json:"claude_json_sha256"`
 	Blocked          []Blocked `json:"blocked"`
+	// Warnings are advisory notes for the user; they do not block.
+	Warnings []string `json:"warnings"`
 }
 
 // MarshalJSON emits empty lists as [] rather than null.
@@ -89,6 +91,7 @@ func (p Plan) MarshalJSON() ([]byte, error) {
 	p.SessionIDs = nonNil(p.SessionIDs)
 	p.KeyMoves = nonNil(p.KeyMoves)
 	p.Blocked = nonNil(p.Blocked)
+	p.Warnings = nonNil(p.Warnings)
 	return json.Marshal(raw(p))
 }
 
@@ -143,6 +146,7 @@ func Build(req Request, p guard.Proc) (*Plan, error) {
 		SessionIDs: []string{},
 		KeyMoves:   []KeyMove{},
 		Blocked:    []Blocked{},
+		Warnings:   []string{},
 	}
 	if len(req.SessionIDs) > 0 || req.Grep != "" {
 		pl.Mode = ModeSessions
@@ -177,6 +181,13 @@ func Build(req Request, p guard.Proc) (*Plan, error) {
 	if err != nil {
 		return nil, err
 	}
+	if pl.Mode == ModeDir && len(pl.Pairs) == 0 && len(pl.KeyMoves) == 0 {
+		if pl.MoveFolder {
+			pl.Warnings = append(pl.Warnings, fmt.Sprintf("no Claude state found for %s; this only moves the folder", pl.From))
+		} else {
+			pl.Warnings = append(pl.Warnings, fmt.Sprintf("no Claude state found for %s; nothing to do", pl.From))
+		}
+	}
 	return pl, nil
 }
 
@@ -195,6 +206,13 @@ func normalizePaths(pl *Plan, req Request) bool {
 	if pl.To, err = slug.Normalize(req.To); err != nil {
 		pl.block(CodeInvalid, "cannot resolve TO %s: %v", req.To, err)
 		return false
+	}
+	if pl.To == pl.From || sameFile(pl.From, pl.To) {
+		// TO names FROM itself under another spelling (a case-only or
+		// Unicode-form rename): keep the typed last component.
+		if t, err := slug.NormalizeParent(req.To); err == nil && t != pl.From {
+			pl.To = t
+		}
 	}
 	ok := true
 	if pl.From == "/" || pl.To == "/" {

@@ -77,6 +77,14 @@ func printPlan(w io.Writer, p *plan.Plan) {
 	for _, b := range p.Blocked {
 		fmt.Fprintf(w, "BLOCKED (%s): %s\n", b.Code, b.Detail)
 	}
+	printWarnings(w, p)
+}
+
+// printWarnings writes the plan's advisory warnings.
+func printWarnings(w io.Writer, p *plan.Plan) {
+	for _, s := range p.Warnings {
+		fmt.Fprintf(w, "WARNING: %s\n", s)
+	}
 }
 
 // hasBlock reports whether the plan is blocked by code.

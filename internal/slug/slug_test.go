@@ -133,3 +133,66 @@ func TestCheckLengthCountsUTF16Units(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestNormalizeUsesOnDiskCase(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "Work", "Gamma"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "work", "gamma")); err != nil {
+		t.Skip("filesystem is case-sensitive")
+	}
+	got, err := Normalize(filepath.Join(dir, "work", "gamma", "new"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(dir, "Work", "Gamma", "new"); got != want {
+		t.Errorf("got %q want %q", got, want)
+	}
+	// NormalizeParent keeps the last component as typed (case-only rename).
+	got, err = NormalizeParent(filepath.Join(dir, "work", "gamma"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(dir, "Work", "gamma"); got != want {
+		t.Errorf("NormalizeParent got %q want %q", got, want)
+	}
+}
+
+func TestNormalizeUsesOnDiskUnicodeForm(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	nfd, nfc := "cafe\u0301", "caf\u00e9"
+	if err := os.Mkdir(filepath.Join(dir, nfd), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, nfc)); err != nil {
+		t.Skip("filesystem is not normalization-insensitive")
+	}
+	got, err := Normalize(filepath.Join(dir, nfc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(dir, nfd); got != want {
+		t.Errorf("got %q want %q", got, want)
+	}
+}
+
+func TestNormalizePrefersExactName(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "abc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Normalize(filepath.Join(dir, "abc"))
+	if err != nil || got != filepath.Join(dir, "abc") {
+		t.Fatalf("got %q %v", got, err)
+	}
+}

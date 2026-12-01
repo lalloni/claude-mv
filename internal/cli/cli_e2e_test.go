@@ -454,3 +454,23 @@ func TestPickEOFAfterBadSelectionAborts(t *testing.T) {
 		t.Fatalf("code=%d err=%s", code, errs)
 	}
 }
+
+func TestWarningsPrintedHumanAndJSON(t *testing.T) {
+	w := newWorld(t)
+	plain := filepath.Join(w.base, "work", "plain")
+	if err := os.MkdirAll(plain, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	code, out, _ := w.run(plain, filepath.Join(w.base, "work", "plain2"))
+	if code != 0 || !strings.Contains(out, "WARNING: no Claude state found for "+plain) {
+		t.Fatalf("code=%d out=%s", code, out)
+	}
+	code, out, errs := w.run(plain, filepath.Join(w.base, "work", "plain2"), "--json")
+	var p map[string]any
+	if code != 0 || json.Unmarshal([]byte(out), &p) != nil {
+		t.Fatalf("code=%d out=%s", code, out)
+	}
+	if ws, _ := p["warnings"].([]any); len(ws) != 1 || !strings.Contains(errs, "WARNING: no Claude state") {
+		t.Fatalf("warnings %v stderr %s", p["warnings"], errs)
+	}
+}

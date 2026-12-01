@@ -791,3 +791,74 @@ func TestDirPlanFindsEmojiSlugDir(t *testing.T) {
 		t.Fatalf("pairs %+v", p.Pairs)
 	}
 }
+
+func caseInsensitiveDir(t *testing.T, dir string) bool {
+	t.Helper()
+	p := filepath.Join(dir, "probe")
+	if err := os.WriteFile(p, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(p)
+	_, err := os.Stat(filepath.Join(dir, "PROBE"))
+	return err == nil
+}
+
+func TestDirPlanWrongCaseFromFindsRealProject(t *testing.T) {
+	f := testfixture.New(t)
+	base := realDir(t)
+	if !caseInsensitiveDir(t, base) {
+		t.Skip("filesystem is case-sensitive")
+	}
+	real := filepath.Join(base, "w", "Gamma")
+	mkdir(t, real)
+	f.AddProject(real, "s1")
+	f.SetClaudeJSON(real)
+	p := build(t, plan.Request{From: filepath.Join(base, "w", "gamma"), To: filepath.Join(base, "w", "delta"), Layout: f.Layout, CheckProc: noCheck}, nil)
+	clean(t, p)
+	if p.From != real || len(p.Pairs) != 1 || len(p.KeyMoves) != 1 || len(p.Warnings) != 0 {
+		t.Fatalf("plan %+v", p)
+	}
+}
+
+func TestDirPlanCaseOnlyRenameKeepsTypedTo(t *testing.T) {
+	f := testfixture.New(t)
+	base := realDir(t)
+	if !caseInsensitiveDir(t, base) {
+		t.Skip("filesystem is case-sensitive")
+	}
+	from := filepath.Join(base, "Foo")
+	mkdir(t, from)
+	f.AddProject(from, "s1")
+	p := build(t, plan.Request{From: from, To: filepath.Join(base, "foo"), Layout: f.Layout, CheckProc: noCheck}, nil)
+	clean(t, p)
+	if p.To != filepath.Join(base, "foo") {
+		t.Fatalf("to %s", p.To)
+	}
+}
+
+func TestDirPlanWarnsWhenNoClaudeState(t *testing.T) {
+	f := testfixture.New(t)
+	base := realDir(t)
+	from := filepath.Join(base, "plain")
+	mkdir(t, from)
+	p := build(t, plan.Request{From: from, To: filepath.Join(base, "plain2"), Layout: f.Layout, CheckProc: noCheck}, nil)
+	clean(t, p)
+	if len(p.Warnings) != 1 || !strings.Contains(p.Warnings[0], "no Claude state found for "+from) || !strings.Contains(p.Warnings[0], "only moves the folder") {
+		t.Fatalf("warnings %q", p.Warnings)
+	}
+	p = build(t, plan.Request{From: from, To: filepath.Join(base, "plain2"), NoMv: true, Layout: f.Layout, CheckProc: noCheck}, nil)
+	if len(p.Warnings) != 1 || !strings.Contains(p.Warnings[0], "nothing to do") {
+		t.Fatalf("no-mv warnings %q", p.Warnings)
+	}
+	b, err := json.Marshal(build(t, dirReq(f, "/a/x", "/a/y"), nil))
+	if err != nil || !strings.Contains(string(b), `"warnings":[`) {
+		t.Fatalf("json %s %v", b, err)
+	}
+	// A plan that moves state has no warning, and JSON carries [].
+	f.AddProject("/a/foo", "s1")
+	p = build(t, dirReq(f, "/a/foo", "/a/bar"), nil)
+	b, _ = json.Marshal(p)
+	if len(p.Warnings) != 0 || !strings.Contains(string(b), `"warnings":[]`) {
+		t.Fatalf("warnings %q json %s", p.Warnings, b)
+	}
+}
