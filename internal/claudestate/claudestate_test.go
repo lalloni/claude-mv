@@ -150,3 +150,34 @@ func TestLoadRunRecordsMissingDir(t *testing.T) {
 		t.Fatalf("got %v %v", got, err)
 	}
 }
+
+func TestLoadRunRecordsClaudeDirWithGlobChars(t *testing.T) {
+	for _, name := range []string{"[work]", "a*b?", `back\slash`} {
+		t.Run(name, func(t *testing.T) {
+			l := claudestate.Layout{ClaudeDir: filepath.Join(t.TempDir(), name, ".claude")}
+			if err := os.MkdirAll(l.SessionsDir(), 0o755); err != nil {
+				t.Skip("cannot create dir:", err)
+			}
+			if err := os.WriteFile(filepath.Join(l.SessionsDir(), "42.json"), []byte(`{"pid":42,"sessionId":"s","cwd":"/a"}`), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			got, err := claudestate.LoadRunRecords(l)
+			if err != nil || len(got) != 1 || got[0].PID != 42 {
+				t.Fatalf("got %+v %v", got, err)
+			}
+		})
+	}
+}
+
+func TestLoadRunRecordsSkipsMissingOrBadPID(t *testing.T) {
+	f := testfixture.New(t)
+	f.WriteFile(filepath.Join(f.Layout.SessionsDir(), "1.json"), `{}`)
+	f.WriteFile(filepath.Join(f.Layout.SessionsDir(), "2.json"), `{"pid":"123","sessionId":"s"}`)
+	f.WriteFile(filepath.Join(f.Layout.SessionsDir(), "3.json"), `{"pid":-5,"sessionId":"s"}`)
+	f.WriteFile(filepath.Join(f.Layout.SessionsDir(), "4.json"), `{"pid":0,"sessionId":"s"}`)
+	f.AddRunRecord(77, "t", "ok", "/a")
+	got, err := claudestate.LoadRunRecords(f.Layout)
+	if err != nil || len(got) != 1 || got[0].PID != 77 {
+		t.Fatalf("got %+v %v", got, err)
+	}
+}

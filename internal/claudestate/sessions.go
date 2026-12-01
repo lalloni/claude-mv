@@ -125,16 +125,23 @@ type RunRecord struct {
 	Cwd       string
 }
 
-// LoadRunRecords reads sessions/*.json, skipping unparseable files. A missing
-// directory yields no records. Results are sorted by file name.
+// LoadRunRecords reads sessions/*.json, skipping unparseable files and
+// records without a positive integer pid. A missing directory yields no
+// records. Results are sorted by file name.
 func LoadRunRecords(l Layout) ([]RunRecord, error) {
-	paths, err := filepath.Glob(filepath.Join(l.SessionsDir(), "*.json"))
+	entries, err := os.ReadDir(l.SessionsDir())
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
-	sort.Strings(paths)
 	var out []RunRecord
-	for _, p := range paths {
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		p := filepath.Join(l.SessionsDir(), e.Name())
 		data, err := os.ReadFile(p)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
@@ -148,7 +155,7 @@ func LoadRunRecords(l Layout) ([]RunRecord, error) {
 			SessionID string `json:"sessionId"`
 			Cwd       string `json:"cwd"`
 		}
-		if json.Unmarshal(data, &v) != nil {
+		if json.Unmarshal(data, &v) != nil || v.PID <= 0 {
 			continue
 		}
 		out = append(out, RunRecord{File: p, PID: v.PID, ProcStart: v.ProcStart, SessionID: v.SessionID, Cwd: v.Cwd})
