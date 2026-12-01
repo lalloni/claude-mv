@@ -773,3 +773,21 @@ func TestSessionPlanConflictWhenDestinationSlugIsAFile(t *testing.T) {
 		t.Fatalf("got %+v", p.Blocked)
 	}
 }
+
+func TestDirPlanFindsEmojiSlugDir(t *testing.T) {
+	f := testfixture.New(t)
+	base := realDir(t)
+	from := filepath.Join(base, "🚀proj")
+	if err := os.MkdirAll(from, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The name Claude Code would use: the emoji is a surrogate pair -> "--",
+	// the '/' before it one more '-'.
+	dir := filepath.Join(f.Layout.ProjectsDir(), slug.Slug(base)+"---proj")
+	f.WriteSession(dir, "s1", from, "hi")
+	p := build(t, dirReq(f, from, filepath.Join(base, "rocket")), nil)
+	clean(t, p)
+	if len(p.Pairs) != 1 || p.Pairs[0].FromSlug != filepath.Base(dir) {
+		t.Fatalf("pairs %+v", p.Pairs)
+	}
+}

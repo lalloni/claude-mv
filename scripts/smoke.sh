@@ -25,6 +25,7 @@ done
 CM() { "$BIN" "$@" --claude-dir "$CDIR" --claude-json "$CJSON"; }
 
 # slug: every non-alphanumeric character becomes '-'
+# (ASCII paths only: Claude turns each non-alphanumeric UTF-16 unit into '-')
 slug() { printf '%s' "$1" | sed 's/[^A-Za-z0-9]/-/g'; }
 
 ALPHA="$HOME/work/alpha"

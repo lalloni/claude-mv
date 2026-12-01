@@ -12,13 +12,18 @@ import (
 
 const maxLen = 200
 
-// Slug replaces every rune outside [A-Za-z0-9] with a single '-'.
+// Slug replaces every UTF-16 code unit outside [A-Za-z0-9] with '-', as
+// Claude Code does (a JavaScript regex without the u flag): a character
+// beyond the Basic Multilingual Plane, such as an emoji, becomes "--".
 func Slug(abs string) string {
 	var b strings.Builder
 	for _, r := range abs {
-		if r < 128 && (r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9') {
+		switch {
+		case r < 128 && (r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9'):
 			b.WriteRune(r)
-		} else {
+		case r > 0xFFFF:
+			b.WriteString("--") // surrogate pair
+		default:
 			b.WriteByte('-')
 		}
 	}

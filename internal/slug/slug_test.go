@@ -106,3 +106,30 @@ func TestCheckLength(t *testing.T) {
 		t.Errorf("got %v", err)
 	}
 }
+
+func TestSlugAstralCharIsTwoDashes(t *testing.T) {
+	// Claude Code slugs with a JS regex without the u flag, so each UTF-16
+	// code unit becomes '-': an emoji (surrogate pair) gives two dashes,
+	// a BMP character like é one.
+	cases := map[string]string{
+		"/a/🚀x":  "-a---x",
+		"/a/é":   "-a--",
+		"/a/日本":  "-a---",
+		"/a/𝒳/b": "-a----b",
+	}
+	for in, want := range cases {
+		if got := Slug(in); got != want {
+			t.Errorf("Slug(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestCheckLengthCountsUTF16Units(t *testing.T) {
+	p := "/" + strings.Repeat("🚀", 100) // 1 + 200 dashes
+	if err := CheckLength(Slug(p)); err == nil {
+		t.Fatal("201-char slug accepted")
+	}
+	if err := CheckLength(Slug("/" + strings.Repeat("🚀", 99) + "a")); err != nil {
+		t.Fatal(err)
+	}
+}
