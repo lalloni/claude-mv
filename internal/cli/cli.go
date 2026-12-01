@@ -17,6 +17,7 @@ import (
 	"claude-mv/internal/claudestate"
 	"claude-mv/internal/guard"
 	"claude-mv/internal/plan"
+	"claude-mv/internal/skill"
 	"claude-mv/internal/slug"
 )
 
@@ -29,6 +30,8 @@ type Env struct {
 	CheckProc func() error
 	Proc      guard.Proc
 	Now       func() time.Time
+	// Cwd returns the working directory; nil means os.Getwd.
+	Cwd func() (string, error)
 }
 
 func (e Env) tty() bool { return e.IsTTY != nil && e.IsTTY() }
@@ -38,6 +41,13 @@ func (e Env) proc() guard.Proc {
 		return e.Proc
 	}
 	return guard.SystemProc()
+}
+
+func (e Env) cwd() (string, error) {
+	if e.Cwd != nil {
+		return e.Cwd()
+	}
+	return os.Getwd()
 }
 
 func (e Env) now() time.Time {
@@ -73,12 +83,13 @@ const usage = `Usage:
   claude-mv restore [ID] [--force]
   claude-mv backups [--json]
   claude-mv list-sessions FROM [--json]
+  claude-mv install-skill [--scope user|project] [--dir PATH] [--json]
   claude-mv version
   claude-mv help
 
 Without --apply, claude-mv only prints the plan and changes nothing.
-A FROM named like a subcommand (restore, backups, list-sessions, version,
-help) must be passed as ./name.
+A FROM named like a subcommand (restore, backups, list-sessions, install-skill,
+version, help) must be passed as ./name.
 `
 
 // Run executes the CLI and returns the process exit code.
@@ -99,6 +110,8 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, env Env) int 
 		return runRestore(args[1:], stdout, stderr, env)
 	case "backups":
 		return runBackups(args[1:], stdout, stderr, env)
+	case "install-skill":
+		return runInstallSkill(args[1:], stdout, stderr, env)
 	case "list-sessions":
 		return runListSessions(args[1:], stdout, stderr, env)
 	}
@@ -338,6 +351,45 @@ func runRestore(args []string, stdout, stderr io.Writer, env Env) int {
 		writeJSON(stdout, map[string]any{"restored": id})
 	} else {
 		fmt.Fprintf(stdout, "Restored backup %s\n", id)
+	}
+	return 0
+}
+
+func runInstallSkill(args []string, stdout, stderr io.Writer, env Env) int {
+	fs := newFlagSet("install-skill", stderr)
+	var scope, dir string
+	var asJSON bool
+	fs.StringVar(&scope, "scope", "user", "install for the user (~/.claude) or the project (git root)")
+	fs.StringVar(&dir, "dir", "", "base directory to install under (overrides --scope)")
+	fs.BoolVar(&asJSON, "json", false, "machine-readable JSON on stdout")
+	pos, code := parseArgs(fs, args, stdout, stderr, usage)
+	if code >= 0 {
+		return code
+	}
+	if len(pos) != 0 {
+		fmt.Fprintf(stderr, "claude-mv: install-skill takes no arguments\n\n%s", usage)
+		return 2
+	}
+	if scope != string(skill.ScopeUser) && scope != string(skill.ScopeProject) {
+		fmt.Fprintf(stderr, "claude-mv: invalid --scope %q (want user or project)\n", scope)
+		return 2
+	}
+	cwd, err := env.cwd()
+	if err != nil {
+		fmt.Fprintf(stderr, "claude-mv: %v\n", err)
+		return 1
+	}
+	written, err := skill.Install(skill.Scope(scope), dir, env.Home, cwd, env.Version)
+	if err != nil {
+		fmt.Fprintf(stderr, "claude-mv: %v\n", err)
+		return 1
+	}
+	if asJSON {
+		writeJSON(stdout, map[string]any{"written": written})
+		return 0
+	}
+	for _, p := range written {
+		fmt.Fprintf(stdout, "Wrote %s\n", p)
 	}
 	return 0
 }

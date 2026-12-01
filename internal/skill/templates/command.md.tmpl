@@ -1,0 +1,10 @@
+---
+description: Rename or move a project folder (or move sessions) and keep Claude Code history
+argument-hint: <FROM> <TO> [--session ID ...]
+---
+
+<!-- installed by claude-mv {{.Version}} -->
+
+Use the `claude-mv` skill to handle this request with the arguments: $ARGUMENTS
+
+Follow the skill's flow exactly: run `claude-mv FROM TO --json` first to get the plan and show it. On exit code 3 (live session) do not apply; print the `claude-mv FROM TO --apply` command for the user to run in a separate terminal. Otherwise ask for confirmation, then run it with `--apply --yes --json`. Never use `--pick`.

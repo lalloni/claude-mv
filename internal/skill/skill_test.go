@@ -1,0 +1,154 @@
+package skill
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func read(t *testing.T, p string) string {
+	t.Helper()
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func TestInstallUserScopePaths(t *testing.T) {
+	home := t.TempDir()
+	got, err := Install(ScopeUser, "", home, "/ignored", "v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		filepath.Join(home, ".claude", "skills", "claude-mv", "SKILL.md"),
+		filepath.Join(home, ".claude", "commands", "claude-mv.md"),
+	}
+	if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("got %v want %v", got, want)
+	}
+	for _, p := range want {
+		fi, err := os.Stat(p)
+		if err != nil || fi.Mode().Perm() != 0o644 {
+			t.Fatalf("%s: %v %v", p, fi, err)
+		}
+	}
+}
+
+func TestInstallProjectScopeUsesGitRoot(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sub := filepath.Join(root, "a", "b")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Install(ScopeProject, "", t.TempDir(), sub, "v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[0] != filepath.Join(root, ".claude", "skills", "claude-mv", "SKILL.md") {
+		t.Fatalf("got %v", got)
+	}
+	// .git as a file (worktree) also counts; no repo falls back to cwd.
+	wt := t.TempDir()
+	os.WriteFile(filepath.Join(wt, ".git"), []byte("gitdir: x"), 0o644)
+	got, _ = Install(ScopeProject, "", t.TempDir(), wt, "v1")
+	if got[1] != filepath.Join(wt, ".claude", "commands", "claude-mv.md") {
+		t.Fatalf("got %v", got)
+	}
+	plain := t.TempDir()
+	got, _ = Install(ScopeProject, "", t.TempDir(), plain, "v1")
+	if got[1] != filepath.Join(plain, ".claude", "commands", "claude-mv.md") {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestInstallDirOverride(t *testing.T) {
+	d := t.TempDir()
+	got, err := Install(ScopeUser, d, t.TempDir(), t.TempDir(), "v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[0] != filepath.Join(d, "skills", "claude-mv", "SKILL.md") || got[1] != filepath.Join(d, "commands", "claude-mv.md") {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestInstallInvalidScope(t *testing.T) {
+	if _, err := Install(Scope("bogus"), "", t.TempDir(), t.TempDir(), "v1"); err == nil {
+		t.Fatal("want error")
+	}
+}
+
+func TestInstallOverwritesAndStampsVersion(t *testing.T) {
+	d := t.TempDir()
+	if _, err := Install(ScopeUser, d, "", "", "v1"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Install(ScopeUser, d, "", "", "v2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range got {
+		s := read(t, p)
+		if !strings.Contains(s, "claude-mv v2") || strings.Contains(s, "claude-mv v1") {
+			t.Fatalf("%s: %s", p, s)
+		}
+	}
+}
+
+func rendered(t *testing.T) (string, string) {
+	t.Helper()
+	got, err := Install(ScopeUser, t.TempDir(), "", "", "v9")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return read(t, got[0]), read(t, got[1])
+}
+
+func TestTemplateMentionsExit3Flow(t *testing.T) {
+	s, _ := rendered(t)
+	for _, frag := range []string{
+		"exit code 3", "separate terminal", "claude-mv FROM TO --apply",
+		"--apply --yes --json", "claude-mv restore", "claude-mv backups",
+		"live_session", "list-sessions", "./name", "backup_id", "resume_hint",
+	} {
+		if !strings.Contains(s, frag) {
+			t.Errorf("SKILL.md missing %q", frag)
+		}
+	}
+}
+
+func TestSkillFrontmatterAndPickRule(t *testing.T) {
+	s, _ := rendered(t)
+	if !strings.HasPrefix(s, "---\n") {
+		t.Fatalf("no frontmatter: %q", s[:20])
+	}
+	end := strings.Index(s[4:], "\n---\n")
+	if end < 0 {
+		t.Fatal("frontmatter not closed")
+	}
+	fm := s[4 : 4+end]
+	if !strings.Contains(fm, "name: claude-mv\n") || !strings.Contains(fm, "description: ") {
+		t.Fatalf("frontmatter: %s", fm)
+	}
+	if !strings.Contains(s, "Never use `--pick`") {
+		t.Error("missing --pick rule")
+	}
+	if !strings.Contains(s, "--yes") {
+		t.Error("missing --yes")
+	}
+}
+
+func TestCommandTemplate(t *testing.T) {
+	_, c := rendered(t)
+	for _, frag := range []string{"---\n", "description: ", "argument-hint: <FROM> <TO> [--session ID ...]", "$ARGUMENTS", "claude-mv v9"} {
+		if !strings.Contains(c, frag) {
+			t.Errorf("command missing %q", frag)
+		}
+	}
+}

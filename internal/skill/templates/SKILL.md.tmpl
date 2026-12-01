@@ -1,0 +1,62 @@
+---
+name: claude-mv
+description: Use when the user wants to rename or move a project folder and keep its Claude Code sessions and history, to move specific Claude Code sessions from one project to another, or to undo such a move (restore a claude-mv backup).
+---
+
+# claude-mv
+
+Installed by claude-mv {{.Version}}.
+
+`claude-mv` renames or moves a project folder together with the Claude Code state that is keyed by its path (sessions, history, `~/.claude.json` entries), or moves selected sessions between two projects. Every apply takes a backup first.
+
+Never edit anything under `~/.claude` or `~/.claude.json` by hand. Never try to kill Claude sessions or bypass the live-session guard.
+
+## Folder rename or move
+
+1. Plan first. This only plans and changes nothing:
+
+   `claude-mv FROM TO --json`
+
+   It prints one JSON document (the plan) on stdout. Show the user a short summary of it. The exit code tells you what to do next:
+
+   - 0: plan is clean.
+   - 3: blocked by a live Claude session.
+   - 4: blocked by conflicts.
+   - 2: usage error or invalid input (this includes live-session detection being unavailable).
+   - 1: error.
+
+   `blocked` in the JSON is a list of `{code, detail}` with codes `live_session`, `conflict` and `invalid`. Report the details to the user.
+
+2. On exit code 3 (a live session; the usual case when renaming the folder this session works in): DO NOT apply. Show the plan, then give the user the exact command to run in a separate terminal after quitting Claude:
+
+   `claude-mv FROM TO --apply`
+
+   Use the real paths. If you used `--session ID` or `--no-mv` in the plan, add the same flags. The plan JSON echoes `session_ids`.
+
+3. On exit code 4 or 2, explain the problem and stop. Do not work around it.
+
+4. On exit code 0, show the plan and ask the user to confirm explicitly. Only after they say yes, run:
+
+   `claude-mv FROM TO --apply --yes --json`
+
+   (with the same `--session`, `--grep` and `--no-mv` flags as the plan). `--apply` without `--yes` fails when there is no TTY, which is the case when Claude runs it. Report the `backup_id`, the counts, and the `resume_hint` from the result.
+
+A FROM literally named like a subcommand (`restore`, `backups`, `list-sessions`, `version`, `help`) must be passed as `./name`.
+
+## Moving specific sessions between projects
+
+Never use `--pick`: it needs an interactive terminal, which Claude does not have. Instead:
+
+1. `claude-mv list-sessions FROM --json` to see the session ids and first prompts.
+2. Plan with `--session ID` (repeatable) or `--grep REGEX` (case-insensitive match on the first prompt): `claude-mv FROM TO --session ID --json`.
+3. Then follow the same exit-code flow as above.
+
+In session mode the folders themselves are not moved, and TO must already exist as a directory.
+
+## Undo
+
+- `claude-mv backups` lists backups (newest first); add `--json` for machine output.
+- `claude-mv restore` undoes the latest apply; `claude-mv restore ID` undoes a specific one. It moves the folder back too if it was moved.
+- If restore refuses because files changed since the apply, show the user the paths it reports. Add `--force` only after the user has reviewed them and confirmed. Never run `--force` without their confirmation.
+
+Backups are never deleted automatically.
