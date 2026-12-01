@@ -16,6 +16,7 @@ import (
 // with false.
 func RewriteField(line []byte, field string, fn func(string) (string, bool)) ([]byte, bool) {
 	dec := json.NewDecoder(bytes.NewReader(line))
+	dec.UseNumber() // numbers beyond float64 range must not abort the scan
 	tok, err := dec.Token()
 	if d, ok := tok.(json.Delim); err != nil || !ok || d != '{' {
 		return line, false

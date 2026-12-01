@@ -54,9 +54,9 @@ func (m FolderMove) CaseTempPath() string {
 	return filepath.Join(filepath.Dir(m.To), "."+filepath.Base(m.To)+".claude-mv-case")
 }
 
-// Manifest is the backup's table of contents. Applied is set by RecordApplied;
-// before that, Restore does not check for modifications (the apply never
-// finished, so there is nothing of the user's to protect).
+// Manifest is the backup's table of contents. Applied is set by
+// RecordApplied. Restore always checks for modifications: against the
+// recorded applied digests when Applied, else against the pre-apply digests.
 type Manifest struct {
 	ID         string
 	Created    time.Time

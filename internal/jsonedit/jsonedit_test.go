@@ -149,3 +149,12 @@ func TestRewriteLinesPassesEachLineWithEnding(t *testing.T) {
 		t.Fatalf("out %q", out.String())
 	}
 }
+
+func TestRewriteFieldNumberOverflowStillRewrites(t *testing.T) {
+	in := `{"size":1e999,"cwd":"/old","n":-0.5e-400}`
+	want := `{"size":1e999,"cwd":"/new","n":-0.5e-400}`
+	got, ok := RewriteField([]byte(in), "cwd", toNew)
+	if !ok || string(got) != want {
+		t.Fatalf("got %q ok=%v", got, ok)
+	}
+}
