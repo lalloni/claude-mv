@@ -1,5 +1,5 @@
-prefix := "/usr/local"
-bindir := ""
+prefix := env("prefix", "/usr/local")
+bindir := env("bindir", "")
 
 default:
     @just --list
