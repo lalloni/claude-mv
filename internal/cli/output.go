@@ -1,0 +1,172 @@
+package cli
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"claude-mv/internal/apply"
+	"claude-mv/internal/backup"
+	"claude-mv/internal/claudestate"
+	"claude-mv/internal/plan"
+)
+
+func writeJSON(w io.Writer, v any) {
+	b, _ := json.MarshalIndent(v, "", "  ")
+	fmt.Fprintf(w, "%s\n", b)
+}
+
+func shortID(id string) string {
+	if len(id) > 8 {
+		return id[:8]
+	}
+	return id
+}
+
+func truncate(s string, n int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if r := []rune(s); len(r) > n {
+		return string(r[:n-1]) + "…"
+	}
+	return s
+}
+
+func humanSize(n int64) string {
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	div, exp := int64(unit), 0
+	for m := n / unit; m >= unit; m /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGT"[exp])
+}
+
+// printPlan writes the human plan summary.
+func printPlan(w io.Writer, p *plan.Plan) {
+	if p.Mode == plan.ModeSessions {
+		fmt.Fprintf(w, "Plan: move %d session(s) from %s to %s\n", len(p.SessionIDs), p.From, p.To)
+	} else {
+		fmt.Fprintf(w, "Plan: move Claude state from %s to %s\n", p.From, p.To)
+	}
+	for _, pr := range p.Pairs {
+		fmt.Fprintf(w, "  %s -> %s  (%d session(s), %s)\n", pr.From, pr.To, pr.Sessions, humanSize(pr.Bytes))
+		for _, c := range pr.Conflicts {
+			fmt.Fprintf(w, "    conflict: %s\n", c)
+		}
+	}
+	for _, id := range p.SessionIDs {
+		fmt.Fprintf(w, "  session %s\n", id)
+	}
+	for _, k := range p.KeyMoves {
+		fmt.Fprintf(w, "  .claude.json key: %s -> %s\n", k.From, k.To)
+	}
+	if p.Mode == plan.ModeDir {
+		if p.MoveFolder {
+			fmt.Fprintf(w, "The folder %s will be moved to %s.\n", p.From, p.To)
+		} else {
+			fmt.Fprintln(w, "The folder will not be moved (--no-mv).")
+		}
+	}
+	for _, b := range p.Blocked {
+		fmt.Fprintf(w, "BLOCKED (%s): %s\n", b.Code, b.Detail)
+	}
+}
+
+// hasBlock reports whether the plan is blocked by code.
+func hasBlock(p *plan.Plan, code string) bool {
+	for _, b := range p.Blocked {
+		if b.Code == code {
+			return true
+		}
+	}
+	return false
+}
+
+func printLiveHint(w io.Writer, p *plan.Plan) {
+	fmt.Fprintf(w, "Quit the Claude session(s) using %s, then run in a separate terminal: claude-mv %s %s --apply\n", p.From, p.From, p.To)
+}
+
+func printResult(w io.Writer, r *apply.Result) {
+	fmt.Fprintf(w, "Applied. Backup: %s\n", r.BackupID)
+	fmt.Fprintf(w, "  project dirs written: %d, session files: %d\n", r.SlugDirs, r.SessionFilesWritten)
+	fmt.Fprintf(w, "  rewrites: %d cwd line(s), %d history line(s), %d run record(s), %d .claude.json key(s)\n",
+		r.CwdRewrites, r.HistoryRewrites, r.RunRecordRewrites, r.KeyMoves)
+	fmt.Fprintf(w, "  folder moved: %v\n", r.FolderMoved)
+	fmt.Fprintf(w, "Resume with: %s\n", r.ResumeHint)
+	fmt.Fprintf(w, "Undo with: claude-mv restore %s\n", r.BackupID)
+}
+
+type backupView struct {
+	ID         string `json:"id"`
+	Created    string `json:"created"`
+	Mode       string `json:"mode"`
+	Applied    bool   `json:"applied"`
+	Entries    int    `json:"entries"`
+	FolderMove *struct {
+		From string `json:"from"`
+		To   string `json:"to"`
+	} `json:"folder_move"`
+}
+
+func backupViews(ms []backup.Manifest) []backupView {
+	out := []backupView{}
+	for _, m := range ms {
+		v := backupView{ID: m.ID, Created: m.Created.UTC().Format(time.RFC3339), Mode: m.Mode, Applied: m.Applied, Entries: len(m.Entries)}
+		if m.FolderMove != nil {
+			v.FolderMove = &struct {
+				From string `json:"from"`
+				To   string `json:"to"`
+			}{m.FolderMove.From, m.FolderMove.To}
+		}
+		out = append(out, v)
+	}
+	return out
+}
+
+func printBackups(w io.Writer, vs []backupView) {
+	if len(vs) == 0 {
+		fmt.Fprintln(w, "No backups.")
+		return
+	}
+	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "ID\tMODE\tAPPLIED\tFOLDER MOVE")
+	for _, v := range vs {
+		mv := "-"
+		if v.FolderMove != nil {
+			mv = v.FolderMove.From + " -> " + v.FolderMove.To
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%v\t%s\n", v.ID, v.Mode, v.Applied, mv)
+	}
+	tw.Flush()
+}
+
+type sessionView struct {
+	ID          string `json:"id"`
+	Size        int64  `json:"size"`
+	Modified    string `json:"modified"`
+	Messages    int    `json:"messages"`
+	FirstPrompt string `json:"first_prompt"`
+}
+
+func sessionViews(ss []claudestate.SessionInfo) []sessionView {
+	out := []sessionView{}
+	for _, s := range ss {
+		out = append(out, sessionView{s.ID, s.Size, s.ModTime.UTC().Format(time.RFC3339), s.Messages, s.FirstPrompt})
+	}
+	return out
+}
+
+func printSessions(w io.Writer, ss []claudestate.SessionInfo) {
+	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "ID\tSIZE\tMODIFIED\tMSGS\tFIRST PROMPT")
+	for _, s := range ss {
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\n", s.ID, humanSize(s.Size), s.ModTime.Local().Format(time.DateTime), s.Messages, truncate(s.FirstPrompt, 60))
+	}
+	tw.Flush()
+}
