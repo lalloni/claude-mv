@@ -1,0 +1,32 @@
+// Package picker is the interactive fuzzy selection used to fill in missing
+// command-line parameters. The UI library is hidden behind Picker so it can be
+// swapped by changing this package only.
+package picker
+
+import "errors"
+
+// Item is one selectable entry.
+type Item struct {
+	Value   string // what the caller uses once the item is picked
+	Display string // the line shown in the list
+	Search  string // extra text matched by the query (shown after Display)
+	Preview string // text shown in the preview window for this item (may be multi-line)
+}
+
+// Options configures one Pick.
+type Options struct {
+	Prompt string
+	Header string
+	Multi  bool
+}
+
+// ErrAborted reports that the user cancelled the pick (Esc, Ctrl-C, Ctrl-D)
+// or accepted with nothing matching.
+var ErrAborted = errors.New("aborted")
+
+// Picker shows items and returns the indexes into items the user selected:
+// exactly one for a single-select, one or more for Multi. A cancel returns
+// nil, ErrAborted.
+type Picker interface {
+	Pick(items []Item, opts Options) ([]int, error)
+}
