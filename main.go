@@ -3,6 +3,8 @@ package main
 import (
 	"os"
 
+	"golang.org/x/term"
+
 	"claude-mv/internal/cli"
 )
 
@@ -16,12 +18,11 @@ func main() {
 	env := cli.Env{
 		Home: home,
 		IsTTY: func() bool {
-			fi, err := os.Stdin.Stat()
-			return err == nil && fi.Mode()&os.ModeCharDevice != 0
+			// A real terminal check: /dev/null is a char device but not a tty.
+			return term.IsTerminal(int(os.Stdin.Fd()))
 		},
 		StderrTTY: func() bool {
-			fi, err := os.Stderr.Stat()
-			return err == nil && fi.Mode()&os.ModeCharDevice != 0
+			return term.IsTerminal(int(os.Stderr.Fd()))
 		},
 		Version: version,
 	}

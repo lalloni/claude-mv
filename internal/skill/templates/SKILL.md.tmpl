@@ -11,6 +11,10 @@ Installed by claude-mv {{.Version}}.
 
 Never edit anything under `~/.claude` or `~/.claude.json` by hand. Never try to kill Claude sessions or bypass the live-session guard.
 
+## Interactive pickers are for humans only
+
+`claude-mv` has fuzzy pickers that fill in a missing FROM, TO, the sessions for `--pick`, or the backup id for `restore`. The fuzzy pickers open only for a human at a terminal (stdin and stderr are terminals and `--json` is not set). Claude runs without a terminal, so you must ALWAYS pass explicit FROM, TO and session ids, never rely on a picker, and never try to answer one. Without a terminal a missing parameter is a usage error (exit 2). `--pick` is not for Claude. Always add `--json` where the commands below show it.
+
 ## Folder rename or move
 
 1. Plan first. This only plans and changes nothing:
@@ -62,7 +66,7 @@ In session mode the folders themselves are not moved, and TO must already exist 
 ## Undo
 
 - `claude-mv backups` lists backups (newest first); add `--json` for machine output.
-- `claude-mv restore` undoes the latest apply; `claude-mv restore ID` undoes a specific one. It moves the folder back too if it was moved.
+- `claude-mv restore` undoes the latest apply when run without a terminal (as Claude does); only a human at a terminal gets a backup picker. Pass the id explicitly when the user names a backup: `claude-mv restore ID` undoes a specific one. Restore changes files, so confirm with the user first. Restore moves the folder back too if it was moved.
 - Restore undoes only claude-mv's own changes to `history.jsonl` and `~/.claude.json`, keeping later edits. If restore refuses (files changed since the apply, or a shared file it cannot undo exactly), show the user what it reports. Add `--force` only after the user has reviewed it and confirmed: `--force` may restore a file byte-for-byte from the backup, losing later changes. Never run `--force` without their confirmation.
 
 Backups are never deleted automatically.

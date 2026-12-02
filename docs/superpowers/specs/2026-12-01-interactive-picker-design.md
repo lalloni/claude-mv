@@ -78,7 +78,13 @@ Rules for all of them:
 - **`--pick` today already requires a terminal** (exit 2 otherwise) and is incompatible with `--json`, so nothing automated depends on the numbered list: the numbered list and `parseSelection` are **removed**, replaced by the multi-select picker. If the picker is unavailable (see fallback), the fallback below applies.
 - **Backup picker** lists all backups newest first (id, mode, from -> to, applied flag). There is no "restored" state to filter on.
 - **Duplicate projects:** two slugs whose recovered real path is the same are shown as one item (session counts summed; the chosen value is the path, so downstream `FindAffected` behaves as today). `Exists` means `os.Stat` of the recovered path succeeds (symlinks followed). Sibling-prefix slugs stay separate items.
-- **Fallback if the library spike fails (user decision, 2026-12-01; may be revisited):** fall back to option D: shell out to the installed `fzf` binary through the same `Picker` interface, and when `fzf` is not on PATH use a plain numbered prompt. The user approved this without asking again; report it clearly if it happens.
+- **Fallback: not needed (spike passed), so it does not exist.** Original user decision (2026-12-01), kept for history, if the library spike had failed: fall back to option D: shell out to the installed `fzf` binary through the same `Picker` interface, and when `fzf` is not on PATH use a plain numbered prompt. The user approved this without asking again; report it clearly if it happens.
+
+- **As built (differences from the plan above).**
+  - `Item.Search` is shown after `Display` (fzf cannot hide it), so callers put the searchable text in `Display`; the search matches the visible text.
+  - Project previews are lazy: `Options.PreviewCmd` is an argv prefix that fzf runs for the highlighted item with the base64-encoded `Value` appended; the CLI points it at claude-mv itself through the hidden internal `__preview project` subcommand (reads titles only). `PreviewCmd` is ignored (static `Item.Preview` used) when any argv element contains `{` or `}`, because fzf expands placeholders there. Session and backup previews stay static.
+  - `Pick` with no items returns `ErrNoItems`; a cancel returns `ErrAborted`.
+  - The library is configured with `ParseOptions(false, ...)`, so `$FZF_DEFAULT_OPTS` and `FZF_DEFAULT_OPTS_FILE` are ignored.
 
 ## Constraints
 

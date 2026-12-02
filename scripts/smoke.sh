@@ -133,6 +133,19 @@ grep -q "\"$ALPHA\": {" "$CJSON" && ! grep -q "\"$BETA\"" "$CJSON" || fail ".cla
 grep -q "\"project\":\"$ALPHA\"" "$CDIR/history.jsonl" || fail "history lines not moved back"
 [ -d "$ALPHA/src" ] && [ ! -e "$BETA" ] || fail "folder not moved back"
 
+step "non-interactive: no picker without a terminal"
+set +e; CM list-sessions < /dev/null > "$TMP/ls.out" 2> "$TMP/ls.err"; rc=$?; set -e
+[ "$rc" -eq 2 ] || fail "list-sessions with no FROM exited $rc, want 2"
+grep -q "needs FROM" "$TMP/ls.err" || fail "list-sessions with no FROM lacks 'needs FROM'"
+set +e; CM list-sessions --json < /dev/null > "$TMP/ls.out" 2> "$TMP/ls.err"; rc=$?; set -e
+[ "$rc" -eq 2 ] || fail "list-sessions --json with no FROM exited $rc, want 2"
+grep -q "needs FROM" "$TMP/ls.err" || fail "list-sessions --json with no FROM lacks 'needs FROM'"
+CM list-sessions "$ALPHA" --json < /dev/null | grep -q '"title"' || fail "list-sessions --json lacks a title key"
+sleep 1
+CM "$ALPHA" "$BETA" --apply --yes --json > /dev/null 2>&1 < /dev/null || fail "apply for restore-latest failed"
+CM restore < /dev/null > /dev/null 2> "$TMP/rl.err" || { cat "$TMP/rl.err" >&2; fail "restore with no id and no terminal failed"; }
+[ -d "$ALPHA/src" ] && [ ! -e "$BETA" ] || fail "restore without id did not restore the latest"
+
 step "install-skill --dir"
 "$BIN" install-skill --dir "$TMP/skilldir" > /dev/null || fail "install-skill failed"
 [ -s "$TMP/skilldir/skills/claude-mv/SKILL.md" ] || fail "SKILL.md missing"

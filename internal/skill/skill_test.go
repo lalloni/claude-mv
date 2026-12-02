@@ -181,3 +181,37 @@ func TestSkillTextCoversApplyHandoverAndErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestSkillSaysPickersAreInteractiveOnly(t *testing.T) {
+	s, c := rendered(t)
+	for _, frag := range []string{
+		"fuzzy pickers open only for a human at a terminal",
+		"Claude runs without a terminal",
+		"ALWAYS pass explicit FROM, TO and session ids",
+		"never rely on a picker",
+		"never try to answer one",
+		"`--pick` is not for Claude",
+	} {
+		if !strings.Contains(s, frag) {
+			t.Errorf("SKILL.md missing %q", frag)
+		}
+	}
+	if !strings.Contains(c, "explicit FROM and TO") {
+		t.Error("command template missing the explicit FROM and TO rule")
+	}
+}
+
+func TestSkillUnchangedForRestoreLatest(t *testing.T) {
+	s, _ := rendered(t)
+	for _, frag := range []string{
+		"`claude-mv restore` undoes the latest apply",
+		"when run without a terminal",
+		"confirm with the user first",
+		"Add `--force` only after the user has reviewed it and confirmed",
+		"Never run `--force` without their confirmation",
+	} {
+		if !strings.Contains(s, frag) {
+			t.Errorf("SKILL.md missing %q", frag)
+		}
+	}
+}

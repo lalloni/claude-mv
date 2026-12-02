@@ -7,8 +7,8 @@ Claude Code keys its per-project state by the folder's absolute path. Rename
 live under a slug of the old path, `history.jsonl` and `~/.claude.json` still
 name the old path, and the trust and tool settings are gone. `claude-mv` moves
 the folder and rewrites all of that state, or moves selected sessions from one
-project to another. It is a single static Go binary (stdlib only) for darwin
-and linux, usable from a terminal and from inside Claude Code.
+project to another. It is a single static Go binary for darwin
+and linux, usable from a terminal and from inside Claude Code. On a terminal, anything you leave out is chosen with a fuzzy picker (see [Interactive pickers](#interactive-pickers)).
 
 What it touches:
 
@@ -75,7 +75,7 @@ Undo:
 
 ```
 claude-mv backups
-claude-mv restore            # latest apply
+claude-mv restore            # picker on a terminal; otherwise the latest apply
 claude-mv restore 20261201T020026Z
 ```
 
@@ -92,11 +92,11 @@ A FROM named like a subcommand (`restore`, `backups`, `list-sessions`,
 
 | Command | What it does |
 |---|---|
-| `claude-mv FROM TO` | Print the plan; change nothing |
+| `claude-mv [FROM [TO]]` | Print the plan; change nothing. In a terminal FROM and TO are optional and chosen interactively; without one they are required |
 | `claude-mv FROM TO --apply` | Perform it (prompt on a TTY unless `--yes`) |
-| `claude-mv restore [ID] [--force]` | Undo an apply from its backup (latest by default); moves the folder back too |
+| `claude-mv restore [ID] [--force]` | Undo an apply from its backup; moves the folder back too. Without ID: a backup picker in a terminal, the latest backup otherwise or with `--json` |
 | `claude-mv backups` | List backups, newest first |
-| `claude-mv list-sessions FROM` | Id, size, modified time, message count and first prompt of FROM's sessions |
+| `claude-mv list-sessions [FROM]` | Id, size, modified time, message count, title and first prompt of FROM's sessions (FROM optional in a terminal) |
 | `claude-mv install-skill` | Install the Claude Code skill and slash command |
 | `claude-mv version` / `help` | Version / usage |
 
@@ -110,7 +110,7 @@ Flags for `FROM TO`:
 | `--no-mv` | Do not move the folder itself (state only) |
 | `--session ID` | Session mode: move only this session (repeatable) |
 | `--grep RE` | Session mode: sessions whose first prompt matches RE (case-insensitive) |
-| `--pick` | Session mode: choose from a numbered list; needs a TTY, cannot combine with `--json` |
+| `--pick` | Session mode: choose sessions in a fuzzy multi-select (Tab selects, Enter confirms); needs stdin and stderr to be terminals (exit 2 otherwise and with `--json`) |
 | `--claude-dir DIR` | Claude config directory (default `~/.claude`) |
 | `--claude-json FILE` | Claude state file (default `~/.claude.json`) |
 
@@ -123,6 +123,7 @@ and `--json`. Flags may appear before or after the positional arguments.
 
 `--session`, `--grep` or `--pick` (combined as a union) move chosen sessions
 from FROM's project to TO's project; the folders themselves are not moved.
+In a terminal, a missing FROM or TO is chosen from the project picker.
 
 ```
 claude-mv list-sessions ~/src/a
@@ -141,6 +142,59 @@ claude-mv ~/src/a ~/src/b --pick --apply
   ids. `~/.claude.json` is not changed.
 - Only live sessions among the chosen ids block the move. A chosen id already
   present in TO's project is a conflict.
+
+## Interactive pickers
+
+Leave something out in a terminal and claude-mv asks for it with a fuzzy
+picker (the [fzf](https://github.com/junegunn/fzf) library, so the usual fzf
+keys apply: type to filter, Up/Down or Ctrl-J/Ctrl-K to move, Tab to select
+in multi-select, Enter to confirm, Esc/Ctrl-C to cancel).
+
+| Missing | Picker |
+|---|---|
+| FROM (move command, `list-sessions`, bare `claude-mv`; also when `--session`, `--grep` or `--pick` is given with no FROM) | project picker |
+| the sessions, with `--pick` | multi-select of FROM's sessions |
+| TO in session mode | project picker (FROM excluded) |
+| TO in directory mode | a text prompt (`~` is expanded) |
+| backup id for `restore` | backup picker, all backups, newest first |
+
+When several are missing the order is FROM, then (with `--pick`) the
+sessions, then TO. `restore ID` is never interactive.
+
+- **When it opens.** Only when stdin and stderr are both terminals and
+  `--json` is not set. A piped stdout does not suppress it. Otherwise a
+  missing parameter is the usual usage error (exit 2), and `restore` without
+  an id restores the latest backup, as before. `--pick` in those cases exits 2
+  (an older release accepted `--pick 2>log`; it now needs a stderr terminal).
+- **Cancel.** Esc, Ctrl-C, Ctrl-D, an empty selection, or EOF at the TO prompt
+  prints `Aborted.` to stderr, exits 0 and changes nothing.
+- **Echo.** The chosen value is echoed to stderr (`FROM: ...`, `TO: ...`,
+  `BACKUP: ...`); stdout carries only the normal command output. Your
+  `$FZF_DEFAULT_OPTS` is deliberately ignored.
+- **Titles.** Sessions are labelled by, in order: the name set with
+  `/rename`, the AI-generated title, the first prompt. They are read from the
+  tail of the session file (bounded), so listing stays cheap; `list-sessions`
+  still counts messages exactly. The search matches the visible text.
+- **Project list.** The real path comes from the sessions' `cwd` (the same rule
+  the planner uses). A `missing` marker means the folder is gone from disk; `?`
+  means the path could not be recovered (the slug is shown). Slugs that share a
+  path are merged. Newest activity first.
+- **Preview.** The project preview (newest 10 session titles) is computed for
+  the highlighted project only. Session and backup previews are static.
+
+### Manual test checklist
+
+The real picker cannot run headless in `just smoke` (the pty tests in
+`internal/picker` cover the library). Use a throwaway `--claude-dir` /
+`--claude-json` or a spare account, and check in a terminal:
+
+- bare `claude-mv` (FROM, then TO prompt)
+- `claude-mv list-sessions` (FROM picker, titles shown)
+- `claude-mv OLD --session x` (TO picker, FROM excluded)
+- `claude-mv OLD NEW --pick` (Tab selects several, Enter confirms)
+- `claude-mv restore` (backup picker)
+- cancel (Esc) at each step: `Aborted.`, exit 0, nothing changed
+- never a picker: `claude-mv list-sessions </dev/null`, `claude-mv list-sessions --json`, and `claude-mv list-sessions 2>err.log`
 
 ## Exit codes
 
@@ -192,7 +246,7 @@ Apply result (`--apply --yes --json`):
 
 Other documents: `backups --json` is an array of `{id, created, mode, applied,
 entries, folder_move: {from, to} | null}`; `list-sessions --json` is an array
-of `{id, size, modified, messages, first_prompt}`; `restore --json` is
+of `{id, size, modified, messages, first_prompt, title}`; `restore --json` is
 `{"restored": ID}`; `install-skill --json` is `{"written": [paths]}`.
 
 ## Safety model
@@ -268,6 +322,9 @@ of `{id, size, modified, messages, first_prompt}`; `restore --json` is
 - Paths whose slug exceeds 200 characters are refused as unsupported.
 - Session mode requires TO to exist as a directory.
 - Symlinks inside session trees are preserved, not followed.
+- Restoring an older backup of a chained sequence of moves (A to B, then B to
+  C) fails with a `neither <From> nor <To> ... exists` error, because the
+  later move superseded it. Restore the newer backup first.
 - Windows is unsupported.
 
 ## Using it from Claude Code
@@ -295,7 +352,7 @@ will:
 5. On exit 1, re-plan and retry once if `.claude.json` changed meanwhile;
    if the rollback failed, show you the `restore --force` command and stop.
 
-It never uses `--pick` (no TTY), and uses `--force` on restore only after you
+Claude has no terminal, so no picker ever opens for it: it always passes explicit FROM, TO and session ids, never uses `--pick`, and uses `--force` on restore only after you
 have reviewed the changed paths.
 
 ## Development
@@ -305,7 +362,7 @@ just build      # ./claude-mv, version from git describe
 just test       # go test ./...
 just lint       # go vet + gofmt check
 just smoke      # build, then scripts/smoke.sh against a fake HOME
-just release    # dist/claude-mv-{darwin,linux}-{amd64,arm64}
+just release    # dist/claude-mv-{darwin,linux}-{amd64,arm64}, CGO_ENABLED=0
 just install [user] / uninstall [user]
 ```
 
@@ -319,11 +376,12 @@ Layout:
 
 ```
 main.go                entry point
-internal/cli           flags, commands, output, --pick
+internal/cli           flags, commands, output, picker flows (choose.go)
+internal/picker        Picker interface, fzf-backed implementation, test fake
 internal/plan          plan building, conflicts, blockers
 internal/apply         apply, rollback, history/.claude.json/session rewrites
 internal/backup        backup, manifest, restore
-internal/claudestate   layout and readers for ~/.claude
+internal/claudestate   layout and readers for ~/.claude, session titles, project list
 internal/guard         live-session detection
 internal/jsonedit      atomic writes, byte-preserving JSON edits
 internal/slug          slug and path rewriting
@@ -331,6 +389,21 @@ internal/skill         embedded skill and slash-command templates
 scripts/smoke.sh       real-binary smoke test
 ```
 
-Design notes: `docs/superpowers/specs/2026-11-30-claude-mv-design.md`.
+Dependencies: the fuzzy picker is the [fzf](https://github.com/junegunn/fzf)
+Go library, pinned in `go.mod` and imported only by `internal/picker/fzf.go`.
+It gives real fzf behavior without needing an `fzf` binary. Its Go API is
+marked experimental upstream, hence the pin and the one-file isolation.
+`github.com/creack/pty` is a test-only dependency (pty tests in
+`internal/picker`). Release builds stay `CGO_ENABLED=0` static binaries for
+darwin and linux, amd64 and arm64. `golang.org/x/term` (terminal detection)
+is the only other non-stdlib import.
+
+The project preview runs claude-mv itself through a hidden internal
+`__preview` subcommand (not a user command; it only reads titles under
+`~/.claude/projects`). A binary-`fzf` or numbered-prompt fallback was approved
+in case the library failed; the spike passed, so no fallback exists.
+
+Design notes: `docs/superpowers/specs/2026-11-30-claude-mv-design.md` and
+`docs/superpowers/specs/2026-12-01-interactive-picker-design.md`.
 
 License: TBD
