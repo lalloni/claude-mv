@@ -98,7 +98,7 @@ A FROM named like a subcommand (`restore`, `backups`, `list-sessions`,
 | `claude-mv FROM TO --apply` | Perform it (prompt on a TTY unless `--yes`) |
 | `claude-mv restore [ID] [--force]` | Undo an apply from its backup; moves the folder back too. Without ID: a backup picker in a terminal, the latest backup otherwise or with `--json` |
 | `claude-mv backups` | List backups, newest first |
-| `claude-mv list-sessions [FROM]` | Id, size, modified time, message count, title and first prompt of FROM's sessions (FROM optional in a terminal) |
+| `claude-mv list-sessions [FROM]` | Id, size, modified time, message count and title (or the first prompt when a session has no title) of FROM's sessions; the first prompt itself is in `--json` only (FROM optional in a terminal) |
 | `claude-mv install-skill` | Install the Claude Code skill and slash command |
 | `claude-mv version` / `help` | Version / usage |
 
@@ -156,7 +156,7 @@ in multi-select, Enter to confirm, Esc/Ctrl-C to cancel).
 |---|---|
 | FROM (move command, `list-sessions`, bare `claude-mv`; also when `--session`, `--grep` or `--pick` is given with no FROM) | project picker |
 | the sessions, with `--pick` | multi-select of FROM's sessions |
-| TO in session mode | project picker (FROM excluded) |
+| TO in session mode | project picker (FROM excluded; `?` and `missing` projects are not offered, since the folder must exist) |
 | TO in directory mode | a text prompt (`~` is expanded) |
 | backup id for `restore` | backup picker, all backups, newest first |
 
@@ -173,7 +173,7 @@ sessions, then TO. `restore ID` is never interactive.
   prompt (directory mode) only EOF (Ctrl-D) or an empty line does that;
   Ctrl-C there is an ordinary SIGINT and kills the process.
 - **Echo.** The chosen value is echoed to stderr (`FROM: ...`, `TO: ...`,
-  `BACKUP: ...`); stdout carries only the normal command output. Your
+  `SESSIONS: id1,id2`, `BACKUP: ...`); stdout carries only the normal command output. Your
   `$FZF_DEFAULT_OPTS` is deliberately ignored.
 - **Titles.** Sessions are labelled by, in order: the name set with
   `/rename`, the AI-generated title, the first prompt. They are read from the
@@ -181,10 +181,21 @@ sessions, then TO. `restore ID` is never interactive.
   still counts messages exactly. The search matches the visible text.
 - **Project list.** The real path comes from the sessions' `cwd` (the same rule
   the planner uses). A `missing` marker means the folder is gone from disk; `?`
-  means the path could not be recovered (the slug is shown). Slugs that share a
+  means the path could not be recovered (the slug is shown): `list-sessions` works for it, a `missing` project is a valid move FROM (the folder was already moved; use `--no-mv`), but a `?` project is refused as FROM or TO with `path unknown for project <slug>; pass FROM explicitly`. Slugs that share a
   path are merged. Newest activity first.
 - **Preview.** The project preview (newest 10 session titles) is computed for
   the highlighted project only. Session and backup previews are static.
+
+### Behavior changes
+
+- `--apply` without `--yes` when stdin is not a terminal (for example
+  `</dev/null`) now exits 2 with "needs an interactive terminal or --yes". It
+  used to print the plan, read EOF and exit 0 with `Aborted.`.
+- `--pick` needs both stdin and stderr to be terminals and is rejected
+  (exit 2) otherwise.
+- `claude-mv __preview` is an internal helper used by the project picker. It
+  is recognised only in its exact helper form; anything else, such as a FROM
+  named `__preview`, is handled like any other argument.
 
 ### Manual test checklist
 
