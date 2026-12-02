@@ -129,3 +129,34 @@ func TestEncodeLineCarriesBase64Value(t *testing.T) {
 		t.Fatalf("value field = %q (%v)", got[4], err)
 	}
 }
+
+func TestPreviewOptionRefusesFzfPlaceholders(t *testing.T) {
+	for _, bad := range []string{"/tmp/x{2}y", "/tmp/{}", "/tmp/{q}", "/tmp/lone{", "lone}"} {
+		if pv, ok := previewOption([]string{"/bin/x", "--claude-dir", bad}); ok || pv != "" {
+			t.Fatalf("%q accepted: %q", bad, pv)
+		}
+		items := []Item{{Value: "v", Preview: "static"}}
+		args := fzfArgs(items, Options{PreviewCmd: []string{"/bin/x", bad}})
+		joined := strings.Join(args, "\x00")
+		if !strings.Contains(joined, "--preview=printf '%b' {4}") || strings.Contains(joined, bad) {
+			t.Fatalf("%q: no static fallback / leaked: %q", bad, args)
+		}
+		// Lines then carry the static preview, not an empty lazy one.
+		if _, lazy := previewOption([]string{bad}); lazy {
+			t.Fatal("lazy")
+		}
+		if got := strings.Split(encodeLine(0, items[0], false), "\t")[3]; got != "static" {
+			t.Fatalf("static preview field = %q", got)
+		}
+	}
+	// No static preview either: no --preview at all, and no error from Pick's option step.
+	for _, a := range fzfArgs([]Item{{Value: "v"}}, Options{PreviewCmd: []string{"/x{q}"}}) {
+		if strings.HasPrefix(a, "--preview=") {
+			t.Fatalf("unexpected %q", a)
+		}
+	}
+	pv, ok := previewOption([]string{"/my dir/it's", "__preview", "a b"})
+	if !ok || pv != `--preview='/my dir/it'\''s' '__preview' 'a b' {5}` {
+		t.Fatalf("pv = %q, %v", pv, ok)
+	}
+}

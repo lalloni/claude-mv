@@ -39,9 +39,10 @@ func (fzfPicker) Pick(items []Item, opts Options) ([]int, error) {
 		return nil, fmt.Errorf("picker: fzf options: %w", err)
 	}
 
+	_, lazy := previewOption(opts.PreviewCmd)
 	in := make(chan string, len(items))
 	for i, it := range items {
-		in <- encodeLine(i, it, len(opts.PreviewCmd) > 0)
+		in <- encodeLine(i, it, lazy)
 	}
 	close(in)
 	fo.Input = in
@@ -103,15 +104,8 @@ func fzfArgs(items []Item, opts Options) []string {
 	} else {
 		args = append(args, "--no-multi")
 	}
-	if len(opts.PreviewCmd) > 0 {
-		quoted := make([]string, len(opts.PreviewCmd))
-		for i, a := range opts.PreviewCmd {
-			quoted[i] = shellQuote(a)
-		}
-		args = append(args,
-			"--with-shell=/bin/sh -c",
-			"--preview="+strings.Join(quoted, " ")+" {5}",
-			"--preview-window=right,50%,wrap")
+	if pv, ok := previewOption(opts.PreviewCmd); ok {
+		args = append(args, "--with-shell=/bin/sh -c", pv, "--preview-window=right,50%,wrap")
 		return args
 	}
 	for _, it := range items {
@@ -124,6 +118,25 @@ func fzfArgs(items []Item, opts Options) []string {
 		}
 	}
 	return args
+}
+
+// previewOption builds the --preview option that runs cmd with the hidden
+// base64 value field ({5}) appended. fzf substitutes its placeholders ({},
+// {2}, {q}, ...) anywhere in the template, ignoring our quoting, so a cmd
+// element containing a brace is refused (ok false) and {5} stays the only
+// placeholder.
+func previewOption(cmd []string) (string, bool) {
+	if len(cmd) == 0 {
+		return "", false
+	}
+	quoted := make([]string, len(cmd))
+	for i, a := range cmd {
+		if strings.ContainsAny(a, "{}") {
+			return "", false
+		}
+		quoted[i] = shellQuote(a)
+	}
+	return "--preview=" + strings.Join(quoted, " ") + " {5}", true
 }
 
 // shellQuote single-quotes s for /bin/sh.

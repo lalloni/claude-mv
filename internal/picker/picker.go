@@ -21,7 +21,11 @@ type Options struct {
 	// PreviewCmd, when set, is the argv prefix of a command the list runs for
 	// the highlighted item only; the item's Value is appended as one
 	// argument, base64-encoded (std encoding). It takes precedence over
-	// Item.Preview. Use it when building previews up front would be costly.
+	// Item.Preview. fzf expands its own placeholders ({}, {2}, {q}, ...)
+	// anywhere in the command regardless of quoting, so if any element
+	// contains '{' or '}' the whole PreviewCmd is ignored (static previews
+	// are used instead, no error); the only placeholder emitted is our {5}.
+	// Use it when building previews up front would be costly.
 	PreviewCmd []string
 }
 
