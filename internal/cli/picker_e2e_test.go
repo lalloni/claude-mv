@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -206,5 +207,136 @@ func TestStdoutOnlyContainsListingWhenPickerUsed(t *testing.T) {
 	_, out, _ := w.runWith(fake, true, "list-sessions")
 	if strings.Contains(out, "FROM:") || strings.Contains(out, "Aborted") || !strings.HasPrefix(out, "ID") {
 		t.Fatalf("stdout polluted: %s", out)
+	}
+}
+
+// scripted returns selects[i] on call i and records the calls.
+type scripted struct {
+	selects [][]int
+	calls   []picker.FakeCall
+}
+
+func (s *scripted) Pick(items []picker.Item, o picker.Options) ([]int, error) {
+	if len(items) == 0 {
+		return nil, picker.ErrNoItems
+	}
+	i := len(s.calls)
+	s.calls = append(s.calls, picker.FakeCall{Items: items, Opts: o})
+	if i >= len(s.selects) {
+		return nil, picker.ErrAborted
+	}
+	return s.selects[i], nil
+}
+
+func TestPickSessionsMultiSelectReturnsIDs(t *testing.T) {
+	w := newSessionWorld(t)
+	fake := &picker.Fake{Select: []int{2, 0, 0}}
+	var errb bytes.Buffer
+	env := Env{Picker: fake, Now: func() time.Time { return w.now }}
+	ids, err := pickSessions(env, w.f.Layout, &errb, w.from)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) != 2 || ids[0] != "s1" || ids[1] != "s3" {
+		t.Fatalf("ids=%v", ids)
+	}
+	c := fake.Calls[0]
+	if !c.Opts.Multi || c.Opts.Prompt != "sessions> " || len(c.Items) != 3 || c.Items[0].Value != "s1" {
+		t.Fatalf("call=%+v", c)
+	}
+	if !strings.Contains(c.Items[1].Display, "prompt s2") || !strings.Contains(c.Items[0].Display, "s1") {
+		t.Fatalf("display=%q", c.Items[1].Display)
+	}
+	if !strings.Contains(c.Items[0].Preview, "s1") {
+		t.Fatalf("preview=%q", c.Items[0].Preview)
+	}
+}
+
+func TestPickSessionsEmptySelectionAborts(t *testing.T) {
+	w := newSessionWorld(t)
+	env := Env{Picker: &picker.Fake{Select: nil}, Now: func() time.Time { return w.now }}
+	_, err := pickSessions(env, w.f.Layout, &bytes.Buffer{}, w.from)
+	if !errors.Is(err, picker.ErrAborted) {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestPickFlagNoTTYExits2(t *testing.T) {
+	w, _ := newPickWorld(t)
+	fake := &picker.Fake{Select: []int{0}}
+	code, _, errs := w.runWith(fake, false, w.from, w.to, "--pick")
+	if code != 2 || !strings.Contains(errs, "--pick needs an interactive terminal") || len(fake.Calls) != 0 {
+		t.Fatalf("code=%d err=%s", code, errs)
+	}
+}
+
+func TestPickFlagWithJSONExits2(t *testing.T) {
+	w, _ := newPickWorld(t)
+	fake := &picker.Fake{Select: []int{0}}
+	code, _, errs := w.runWith(fake, true, w.from, w.to, "--pick", "--json")
+	if code != 2 || len(fake.Calls) != 0 {
+		t.Fatalf("code=%d err=%s", code, errs)
+	}
+}
+
+func TestPickFlagEmptySelectionAbortsNothingChanged(t *testing.T) {
+	w, _ := newPickWorld(t)
+	fake := &picker.Fake{}
+	code, out, errs := w.runWith(fake, true, w.from, w.to, "--pick", "--apply", "--yes")
+	if code != 0 || out != "" || !strings.Contains(errs, "Aborted.") {
+		t.Fatalf("code=%d out=%q err=%s", code, out, errs)
+	}
+	if exists(w.f.Layout.BackupsDir()) || !exists(w.f.ProjectDir(w.from)) {
+		t.Fatal("changed")
+	}
+}
+
+func TestPickFlowChainsFromThenSessionsThenTo(t *testing.T) {
+	w, other := newPickWorld(t)
+	sp := &scripted{selects: [][]int{{0}, {0, 2}, {0}}}
+	var out, errb bytes.Buffer
+	env := Env{Home: w.f.Root, IsTTY: func() bool { return true }, StderrTTY: func() bool { return true },
+		Picker: sp, CheckProc: func() error { return nil }, Proc: w.proc, Now: func() time.Time { return w.now }}
+	code := Run([]string{"--pick", "--json"}, strings.NewReader(""), &out, &errb, env)
+	if code != 2 {
+		t.Fatalf("json code=%d", code)
+	}
+	out.Reset()
+	errb.Reset()
+	sp.calls = nil
+	code = Run([]string{"--pick"}, strings.NewReader(""), &out, &errb, env)
+	if code != 0 || len(sp.calls) != 3 {
+		t.Fatalf("code=%d calls=%d err=%s", code, len(sp.calls), errb.String())
+	}
+	wantMulti := []bool{false, true, false}
+	wantPrompt := []string{"FROM> ", "sessions> ", "TO> "}
+	for i, c := range sp.calls {
+		if c.Opts.Multi != wantMulti[i] || c.Opts.Prompt != wantPrompt[i] {
+			t.Fatalf("call %d: %+v", i, c.Opts)
+		}
+	}
+	for _, it := range sp.calls[2].Items {
+		if strings.Contains(it.Display, w.from) {
+			t.Fatalf("TO offers FROM: %s", it.Display)
+		}
+	}
+	if !strings.Contains(out.String(), "move 2 session(s) from "+w.from+" to "+other) ||
+		!strings.Contains(out.String(), "s1") || !strings.Contains(out.String(), "s3") || strings.Contains(out.String(), "s2") {
+		t.Fatalf("out=%s", out.String())
+	}
+}
+
+func TestPickSessionsNoSessionsMessage(t *testing.T) {
+	w := newWorld(t)
+	env := Env{Picker: &picker.Fake{Select: []int{0}}, Now: func() time.Time { return w.now }}
+	files, _ := filepath.Glob(filepath.Join(w.f.ProjectDir(w.from), "*.jsonl"))
+	for _, f := range files {
+		if err := os.Remove(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := pickSessions(env, w.f.Layout, &bytes.Buffer{}, w.from)
+	if err == nil || !strings.Contains(err.Error(), "no sessions found in "+w.from) {
+		t.Fatalf("err=%v", err)
 	}
 }

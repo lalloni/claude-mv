@@ -253,58 +253,6 @@ func TestListSessionsOutput(t *testing.T) {
 	}
 }
 
-func TestPickParsesRangesAndAll(t *testing.T) {
-	got, err := parseSelection("1,3,5-7", 7)
-	want := []int{1, 3, 5, 6, 7}
-	if err != nil || len(got) != len(want) {
-		t.Fatalf("%v %v", got, err)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("%v", got)
-		}
-	}
-	if got, _ := parseSelection("all", 3); len(got) != 3 {
-		t.Fatalf("all: %v", got)
-	}
-	for _, bad := range []string{"0", "8", "x", "3-1", "1,,2"} {
-		if _, err := parseSelection(bad, 7); err == nil {
-			t.Fatalf("%q accepted", bad)
-		}
-	}
-
-	w := newSessionWorld(t)
-	w.tty = true
-	w.stdin = "1,3\n"
-	code, out, errs := w.run(w.from, w.to, "--pick", "--json")
-	_ = out
-	if code != 2 {
-		t.Fatalf("pick+json code=%d err=%s", code, errs)
-	}
-	code, out, errs = w.run(w.from, w.to, "--pick")
-	if code != 0 || !strings.Contains(out, "s1") || !strings.Contains(out, "s3") || strings.Contains(out, "s2") {
-		t.Fatalf("code=%d out=%s err=%s", code, out, errs)
-	}
-	w.stdin = "\n"
-	code, _, errs = w.run(w.from, w.to, "--pick")
-	if code != 0 || !strings.Contains(errs, "Aborted.") {
-		t.Fatalf("abort code=%d err=%s", code, errs)
-	}
-	w.tty = false
-	if code, _, _ := w.run(w.from, w.to, "--pick"); code != 2 {
-		t.Fatalf("no tty code=%d", code)
-	}
-}
-
-func TestPickWithJSONExits2(t *testing.T) {
-	w := newSessionWorld(t)
-	w.tty = true
-	w.stdin = "all\n"
-	if code, _, _ := w.run(w.from, w.to, "--pick", "--json"); code != 2 {
-		t.Fatalf("code=%d", code)
-	}
-}
-
 func TestSessionModeFlagsSelectUnion(t *testing.T) {
 	w := newSessionWorld(t)
 	code, out, errs := w.run(w.from, w.to, "--session", "s1", "--grep", "PROMPT S3", "--json")
@@ -444,16 +392,6 @@ func TestApplyGenericErrorExits1WithText(t *testing.T) {
 	}
 	if !exists(w.from) || exists(w.to) {
 		t.Fatal("changed despite error")
-	}
-}
-
-func TestPickEOFAfterBadSelectionAborts(t *testing.T) {
-	w := newSessionWorld(t)
-	w.tty = true
-	w.stdin = "99" // invalid, no newline: EOF
-	code, _, errs := w.run(w.from, w.to, "--pick")
-	if code != 0 || !strings.Contains(errs, "Aborted.") {
-		t.Fatalf("code=%d err=%s", code, errs)
 	}
 }
 

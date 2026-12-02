@@ -13,6 +13,7 @@ import (
 
 	"claude-mv/internal/claudestate"
 	"claude-mv/internal/picker"
+	"claude-mv/internal/slug"
 )
 
 // previewSessions is how many session titles a project preview lists.
@@ -163,4 +164,86 @@ func promptLine(in *bufio.Reader, stderr io.Writer, home, prompt string) (string
 		return strings.TrimRight(home, "/") + "/" + rest, nil
 	}
 	return line, nil
+}
+
+// sessionPromptRunes and sessionTitleRunes bound the text shown for a session.
+const (
+	sessionTitleRunes  = 80
+	sessionPromptRunes = 600
+)
+
+// pickSessions lets the user multi-select sessions of FROM and returns their
+// ids in list order. An empty selection is picker.ErrAborted.
+func pickSessions(env Env, l claudestate.Layout, stderr io.Writer, from string) ([]string, error) {
+	abs, err := slug.Normalize(from)
+	if err != nil {
+		return nil, err
+	}
+	ss, err := claudestate.ListSessionsLight(filepath.Join(l.ProjectsDir(), slug.Slug(abs)))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("no Claude project for %s", abs)
+	}
+	if err != nil {
+		return nil, err
+	}
+	noSessions := fmt.Errorf("no sessions found in %s", abs)
+	if len(ss) == 0 {
+		return nil, noSessions
+	}
+	now := env.now()
+	items := make([]picker.Item, len(ss))
+	for i, s := range ss {
+		title := s.Title
+		if title == "" {
+			title = s.FirstPrompt
+		}
+		if title = truncate(title, sessionTitleRunes); title == "" {
+			title = "(untitled)"
+		}
+		items[i] = picker.Item{
+			Value:   s.ID,
+			Display: fmt.Sprintf("%s  %s  %s  %s", shortID(s.ID), relAge(now, s.ModTime), humanSize(s.Size), title),
+			Preview: sessionPreview(s),
+		}
+	}
+	sel, err := env.picker().Pick(items, picker.Options{
+		Prompt: "sessions> ",
+		Header: "tab: select  enter: confirm  esc: cancel",
+		Multi:  true,
+	})
+	if errors.Is(err, picker.ErrNoItems) {
+		return nil, noSessions
+	}
+	if err != nil {
+		return nil, err
+	}
+	chosen := make([]bool, len(items))
+	for _, i := range sel {
+		if i < 0 || i >= len(items) {
+			return nil, fmt.Errorf("picker returned an invalid selection %v", sel)
+		}
+		chosen[i] = true
+	}
+	var ids []string
+	for i, c := range chosen {
+		if c {
+			ids = append(ids, items[i].Value)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, picker.ErrAborted
+	}
+	return ids, nil
+}
+
+func sessionPreview(s claudestate.LightSession) string {
+	var b strings.Builder
+	if s.Title != "" {
+		fmt.Fprintf(&b, "%s\n\n", s.Title)
+	}
+	if s.FirstPrompt != "" {
+		fmt.Fprintf(&b, "%s\n\n", truncate(s.FirstPrompt, sessionPromptRunes))
+	}
+	fmt.Fprintf(&b, "modified: %s\nid: %s\n", s.ModTime.Local().Format(time.DateTime), s.ID)
+	return b.String()
 }

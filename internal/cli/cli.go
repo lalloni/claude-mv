@@ -190,7 +190,7 @@ func runMove(args []string, in *bufio.Reader, stdout, stderr io.Writer, env Env)
 		fmt.Fprintln(stderr, "claude-mv: --pick cannot be combined with --json")
 		return 2
 	}
-	if pick && !env.tty() {
+	if pick && !env.interactive(false) {
 		fmt.Fprintln(stderr, "claude-mv: --pick needs an interactive terminal")
 		return 2
 	}
@@ -222,14 +222,9 @@ func runMove(args []string, in *bufio.Reader, stdout, stderr io.Writer, env Env)
 
 	ids := append([]string(nil), sessions...)
 	if pick {
-		picked, ok, err := pickFor(from, layout, in, stderr)
+		picked, err := pickSessions(env, layout, stderr, from)
 		if err != nil {
-			fmt.Fprintf(stderr, "claude-mv: %v\n", err)
-			return 1
-		}
-		if !ok {
-			fmt.Fprintln(stderr, "Aborted.")
-			return 0
+			return pickerFailed(stderr, err)
 		}
 		ids = append(ids, picked...)
 	}
@@ -354,15 +349,6 @@ func failApply(stdout, stderr io.Writer, asJSON bool, err error, res *apply.Resu
 		writeJSON(stdout, map[string]string{"error": err.Error(), "backup_id": id})
 	}
 	return 1
-}
-
-// pickFor lists FROM's sessions and lets the user choose.
-func pickFor(from string, l claudestate.Layout, in *bufio.Reader, stderr io.Writer) ([]string, bool, error) {
-	ss, err := listFor(from, l)
-	if err != nil {
-		return nil, false, err
-	}
-	return pickSessions(in, stderr, ss)
 }
 
 func listFor(from string, l claudestate.Layout) ([]claudestate.SessionInfo, error) {
