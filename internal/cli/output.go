@@ -191,21 +191,26 @@ type sessionView struct {
 	Modified    string `json:"modified"`
 	Messages    int    `json:"messages"`
 	FirstPrompt string `json:"first_prompt"`
+	Title       string `json:"title"`
 }
 
 func sessionViews(ss []claudestate.SessionInfo) []sessionView {
 	out := []sessionView{}
 	for _, s := range ss {
-		out = append(out, sessionView{s.ID, s.Size, s.ModTime.UTC().Format(time.RFC3339), s.Messages, s.FirstPrompt})
+		out = append(out, sessionView{s.ID, s.Size, s.ModTime.UTC().Format(time.RFC3339), s.Messages, s.FirstPrompt, s.Title})
 	}
 	return out
 }
 
 func printSessions(w io.Writer, ss []claudestate.SessionInfo) {
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tSIZE\tMODIFIED\tMSGS\tFIRST PROMPT")
+	fmt.Fprintln(tw, "ID\tSIZE\tMODIFIED\tMSGS\tTITLE")
 	for _, s := range ss {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\n", s.ID, humanSize(s.Size), s.ModTime.Local().Format(time.DateTime), s.Messages, truncate(s.FirstPrompt, 60))
+		title := s.Title
+		if title == "" {
+			title = s.FirstPrompt
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\n", s.ID, humanSize(s.Size), s.ModTime.Local().Format(time.DateTime), s.Messages, truncate(title, 60))
 	}
 	tw.Flush()
 }

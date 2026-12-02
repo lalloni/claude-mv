@@ -136,11 +136,14 @@ version, help) must be passed as ./name.
 
 // Run executes the CLI and returns the process exit code.
 func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, env Env) int {
-	if len(args) == 0 {
+	if len(args) == 0 && !env.interactive(false) {
 		fmt.Fprint(stderr, usage)
 		return 2
 	}
 	in := bufio.NewReader(stdin)
+	if len(args) == 0 {
+		return runMove(args, in, stdout, stderr, env)
+	}
 	switch args[0] {
 	case "version":
 		fmt.Fprintf(stdout, "claude-mv %s\n", env.Version)
@@ -179,7 +182,7 @@ func runMove(args []string, in *bufio.Reader, stdout, stderr io.Writer, env Env)
 	if code >= 0 {
 		return code
 	}
-	if len(pos) != 2 {
+	if len(pos) > 2 || (len(pos) < 2 && !env.interactive(c.json)) {
 		fmt.Fprintf(stderr, "claude-mv: expected FROM and TO\n\n%s", usage)
 		return 2
 	}
@@ -207,9 +210,19 @@ func runMove(args []string, in *bufio.Reader, stdout, stderr io.Writer, env Env)
 		return 2
 	}
 
+	// FROM is chosen first, then sessions, then TO (which depends on the mode).
+	from := ""
+	if len(pos) > 0 {
+		from = pos[0]
+	} else {
+		if from, err = chooseProject(env, layout, stderr, "FROM", ""); err != nil {
+			return pickerFailed(stderr, err)
+		}
+	}
+
 	ids := append([]string(nil), sessions...)
 	if pick {
-		picked, ok, err := pickFor(pos[0], layout, in, stderr)
+		picked, ok, err := pickFor(from, layout, in, stderr)
 		if err != nil {
 			fmt.Fprintf(stderr, "claude-mv: %v\n", err)
 			return 1
@@ -221,8 +234,23 @@ func runMove(args []string, in *bufio.Reader, stdout, stderr io.Writer, env Env)
 		ids = append(ids, picked...)
 	}
 
+	var to string
+	switch {
+	case len(pos) == 2:
+		to = pos[1]
+	case len(ids) > 0 || grep != "" || pick:
+		if to, err = chooseProject(env, layout, stderr, "TO", from); err != nil {
+			return pickerFailed(stderr, err)
+		}
+	default:
+		if to, err = promptLine(in, stderr, env.Home, "Move "+from+" to: "); err != nil {
+			return pickerFailed(stderr, err)
+		}
+		fmt.Fprintf(stderr, "TO: %s\n", to)
+	}
+
 	p, err := plan.Build(plan.Request{
-		From: pos[0], To: pos[1], NoMv: noMv, SessionIDs: ids, Grep: grep,
+		From: from, To: to, NoMv: noMv, SessionIDs: ids, Grep: grep,
 		Layout: layout, CheckProc: env.CheckProc,
 	}, env.proc())
 	if err != nil {
@@ -278,6 +306,17 @@ func runMove(args []string, in *bufio.Reader, stdout, stderr io.Writer, env Env)
 		printResult(stdout, res)
 	}
 	return 0
+}
+
+// pickerFailed reports a failed or cancelled picker step: a cancel is exit 0
+// with nothing changed, anything else exit 1.
+func pickerFailed(stderr io.Writer, err error) int {
+	if errors.Is(err, picker.ErrAborted) {
+		fmt.Fprintln(stderr, "Aborted.")
+		return 0
+	}
+	fmt.Fprintf(stderr, "claude-mv: %v\n", err)
+	return 1
 }
 
 // failApply reports an apply (or planning) failure and returns exit code 1.
@@ -346,7 +385,7 @@ func runListSessions(args []string, stdout, stderr io.Writer, env Env) int {
 	if code >= 0 {
 		return code
 	}
-	if len(pos) != 1 {
+	if len(pos) > 1 || (len(pos) == 0 && !env.interactive(c.json)) {
 		fmt.Fprintf(stderr, "claude-mv: list-sessions needs FROM\n\n%s", usage)
 		return 2
 	}
@@ -355,7 +394,13 @@ func runListSessions(args []string, stdout, stderr io.Writer, env Env) int {
 		fmt.Fprintf(stderr, "claude-mv: %v\n", err)
 		return 2
 	}
-	ss, err := listFor(pos[0], l)
+	var from string
+	if len(pos) == 1 {
+		from = pos[0]
+	} else if from, err = chooseProject(env, l, stderr, "FROM", ""); err != nil {
+		return pickerFailed(stderr, err)
+	}
+	ss, err := listFor(from, l)
 	if err != nil {
 		fmt.Fprintf(stderr, "claude-mv: %v\n", err)
 		return 1
