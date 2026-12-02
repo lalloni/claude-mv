@@ -119,17 +119,19 @@ func (c common) layout(env Env) (claudestate.Layout, error) {
 }
 
 const usage = `Usage:
-  claude-mv FROM TO [--apply [--yes]] [--json] [--no-mv]
+  claude-mv [FROM [TO]] [--apply [--yes]] [--json] [--no-mv]
             [--session ID]... [--grep RE] [--pick]
             [--claude-dir DIR] [--claude-json FILE]
   claude-mv restore [ID] [--force]
   claude-mv backups [--json]
-  claude-mv list-sessions FROM [--json]
+  claude-mv list-sessions [FROM] [--json]
   claude-mv install-skill [--scope user|project] [--dir PATH] [--json]
   claude-mv version
   claude-mv help
 
 Without --apply, claude-mv only prints the plan and changes nothing.
+FROM, TO and ID are optional only on a terminal: when stdin and stderr are
+terminals and --json is not set, a fuzzy picker opens for what is missing.
 A FROM named like a subcommand (restore, backups, list-sessions, install-skill,
 version, help) must be passed as ./name.
 `
@@ -152,7 +154,11 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, env Env) int 
 		fmt.Fprint(stdout, usage)
 		return 0
 	case previewCmdName:
-		return runPreview(args[1:], stdout, env)
+		// Only the exact helper shape is the hidden helper; anything else
+		// is an ordinary FROM and gets normal handling.
+		if isPreviewShape(args) {
+			return runPreview(args[1:], stdout, env)
+		}
 	case "restore":
 		return runRestore(args[1:], stdout, stderr, env)
 	case "backups":

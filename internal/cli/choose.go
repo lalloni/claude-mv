@@ -86,6 +86,12 @@ func projectDisplay(p claudestate.ProjectInfo, now time.Time) string {
 // previewCmdName is the hidden subcommand the picker re-executes for previews.
 const previewCmdName = "__preview"
 
+// isPreviewShape reports whether args is exactly the helper invocation
+// __preview project --claude-dir DIR VALUE.
+func isPreviewShape(args []string) bool {
+	return len(args) == 5 && args[0] == previewCmdName && args[1] == "project" && args[2] == "--claude-dir"
+}
+
 // runPreview is the internal preview helper invoked by the picker:
 //
 //	claude-mv __preview project --claude-dir DIR BASE64(slug dir)
@@ -94,11 +100,11 @@ const previewCmdName = "__preview"
 // never shows an error: failures print nothing and exit 0, except a slug dir
 // outside DIR/projects, which is refused with exit 2.
 func runPreview(args []string, stdout io.Writer, env Env) int {
-	if len(args) < 4 || args[0] != "project" || args[1] != "--claude-dir" {
+	if len(args) != 4 || args[0] != "project" || args[1] != "--claude-dir" {
 		return 0
 	}
-	raw, err := base64.StdEncoding.DecodeString(args[len(args)-1])
-	if err != nil || len(args) != 4 {
+	raw, err := base64.StdEncoding.DecodeString(args[3])
+	if err != nil {
 		return 0
 	}
 	projects := filepath.Clean(claudestate.Layout{ClaudeDir: args[2]}.ProjectsDir())
@@ -234,13 +240,14 @@ func pickSessions(env Env, stderr io.Writer, dir, label string) ([]string, error
 	if len(ids) == 0 {
 		return nil, picker.ErrAborted
 	}
+	fmt.Fprintf(stderr, "SESSIONS: %s\n", strings.Join(ids, ","))
 	return ids, nil
 }
 
 func sessionPreview(s claudestate.LightSession) string {
 	var b strings.Builder
 	if s.Title != "" {
-		fmt.Fprintf(&b, "%s\n\n", s.Title)
+		fmt.Fprintf(&b, "%s\n\n", truncate(s.Title, sessionTitleRunes))
 	}
 	if s.FirstPrompt != "" {
 		fmt.Fprintf(&b, "%s\n\n", truncate(s.FirstPrompt, sessionPromptRunes))

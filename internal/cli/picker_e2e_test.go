@@ -242,6 +242,9 @@ func TestPickSessionsMultiSelectReturnsIDs(t *testing.T) {
 	if len(ids) != 2 || ids[0] != "s1" || ids[1] != "s3" {
 		t.Fatalf("ids=%v", ids)
 	}
+	if errb.String() != "SESSIONS: s1,s3\n" {
+		t.Fatalf("stderr = %q", errb.String())
+	}
 	c := fake.Calls[0]
 	if !c.Opts.Multi || c.Opts.Prompt != "sessions> " || len(c.Items) != 3 || c.Items[0].Value != "s1" {
 		t.Fatalf("call=%+v", c)
@@ -309,6 +312,9 @@ func TestPickFlowChainsFromThenSessionsThenTo(t *testing.T) {
 	code = Run([]string{"--pick"}, strings.NewReader(""), &out, &errb, env)
 	if code != 0 || len(sp.calls) != 3 {
 		t.Fatalf("code=%d calls=%d err=%s", code, len(sp.calls), errb.String())
+	}
+	if !strings.Contains(errb.String(), "SESSIONS: s1,s3\n") || strings.Contains(out.String(), "SESSIONS:") {
+		t.Fatalf("SESSIONS echo missing or on stdout: err=%s", errb.String())
 	}
 	wantMulti := []bool{false, true, false}
 	wantPrompt := []string{"FROM> ", "sessions> ", "TO> "}

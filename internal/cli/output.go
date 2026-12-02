@@ -8,6 +8,7 @@ import (
 	"strings"
 	"text/tabwriter"
 	"time"
+	"unicode"
 
 	"claude-mv/internal/apply"
 	"claude-mv/internal/backup"
@@ -27,7 +28,16 @@ func shortID(id string) string {
 	return id
 }
 
+// truncate makes s safe and short for one line of terminal output: control
+// characters (C0 including ESC and BEL, DEL, C1) are removed, whitespace runs
+// collapse to one space, and the result is cut to n runes with an ellipsis.
 func truncate(s string, n int) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && !unicode.IsSpace(r) {
+			return -1
+		}
+		return r
+	}, s)
 	s = strings.Join(strings.Fields(s), " ")
 	if r := []rune(s); len(r) > n {
 		return string(r[:n-1]) + "…"

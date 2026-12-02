@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"claude-mv/internal/claudestate"
 	"claude-mv/internal/claudestate/testfixture"
 	"claude-mv/internal/picker"
 )
@@ -265,5 +266,92 @@ func TestPromptLineEOFAborts(t *testing.T) {
 		if err != picker.ErrAborted {
 			t.Fatalf("%q: err = %v, want ErrAborted", in, err)
 		}
+	}
+}
+
+func TestPreviewOnlyDispatchesForExactHelperShape(t *testing.T) {
+	// A FROM named __preview is an ordinary move: it is planned (and blocked
+	// here because the folder does not exist), not swallowed silently.
+	code, out, _ := run("__preview", "NEW")
+	if code != 2 || !strings.Contains(out, "BLOCKED") {
+		t.Fatalf("code=%d out=%q", code, out)
+	}
+	// One argument is the old usage error.
+	code, _, errs := run("__preview")
+	if code != 2 || !strings.Contains(errs, "expected FROM and TO") || !strings.Contains(errs, "Usage") {
+		t.Fatalf("code=%d err=%q", code, errs)
+	}
+	for _, args := range [][]string{
+		{"__preview", "project", "--claude-dir", "/x"},
+		{"__preview", "project", "--claude-dir", "/x", "AAAA", "extra"},
+		{"__preview", "other", "--claude-dir", "/x", "AAAA"},
+		{"__preview", "project", "--dir", "/x", "AAAA"},
+	} {
+		if isPreviewShape(args) {
+			t.Fatalf("%q treated as the helper", args)
+		}
+	}
+	if !isPreviewShape([]string{"__preview", "project", "--claude-dir", "/x", "AAAA"}) {
+		t.Fatal("exact shape not recognised")
+	}
+}
+
+func TestUsageMarksPickerArgumentsOptional(t *testing.T) {
+	code, out, _ := run("help")
+	for _, want := range []string{"claude-mv [FROM [TO]]", "list-sessions [FROM]", "restore [ID]", "fuzzy picker opens", "--json is not set"} {
+		if code != 0 || !strings.Contains(out, want) {
+			t.Fatalf("usage lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestTruncateStripsControlCharacters(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"a\x1b[31mred\x1b[0m b", "a[31mred[0m b"},
+		{"\x1b]0;evil title\x07after", "]0;evil titleafter"},
+		{"bell\x07here", "bellhere"},
+		{"c1\u009bx\u0085y", "c1x y"}, // CSI removed; NEL counts as whitespace
+		{"tab\tand\nnewline  spaces", "tab and newline spaces"},
+		{"del\x7fx", "delx"},
+	} {
+		got := truncate(tc.in, 80)
+		if got != tc.want || strings.ContainsAny(got, "\x1b\x07\x7f\u009b") {
+			t.Fatalf("truncate(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+	if got := truncate("\x1b[31m"+strings.Repeat("é", 20), 5); got != "[31mé…" && len([]rune(got)) != 5 {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestPrintSessionsAndPickerDisplayAreFreeOfEscapes(t *testing.T) {
+	f := testfixture.New(t)
+	cwd := filepath.Join(f.Root, "p")
+	dir := f.AddProject(cwd)
+	f.WriteSession(dir, "e1", cwd, "hello \x1b[31mred\x07 \x1b]0;pwn\x07there")
+	ss, err := claudestate.ListSessions(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b bytes.Buffer
+	printSessions(&b, ss)
+	if strings.ContainsAny(b.String(), "\x1b\x07") {
+		t.Fatalf("escape reached output: %q", b.String())
+	}
+	fake := &picker.Fake{Select: []int{0}}
+	if _, err := pickSessions(Env{Picker: fake}, &bytes.Buffer{}, dir, cwd); err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range fake.Calls[0].Items {
+		if strings.ContainsAny(it.Display+it.Preview, "\x1b\x07") {
+			t.Fatalf("escape reached picker item: %q / %q", it.Display, it.Preview)
+		}
+	}
+}
+
+func TestSessionPreviewStripsControlsFromTitle(t *testing.T) {
+	pv := sessionPreview(claudestate.LightSession{ID: "x", Title: "T\x1b[31m\x07itle", FirstPrompt: "p\x1bq"})
+	if strings.ContainsAny(pv, "\x1b\x07") || !strings.Contains(pv, "T[31mitle") {
+		t.Fatalf("preview = %q", pv)
 	}
 }
