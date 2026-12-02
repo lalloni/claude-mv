@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"claude-mv/internal/backup"
 	"claude-mv/internal/claudestate"
 	"claude-mv/internal/picker"
 	"claude-mv/internal/slug"
@@ -245,5 +246,59 @@ func sessionPreview(s claudestate.LightSession) string {
 		fmt.Fprintf(&b, "%s\n\n", truncate(s.FirstPrompt, sessionPromptRunes))
 	}
 	fmt.Fprintf(&b, "modified: %s\nid: %s\n", s.ModTime.Local().Format(time.DateTime), s.ID)
+	return b.String()
+}
+
+// pickBackup lets the user choose one of ms (newest first) and returns its
+// id. An empty selection is picker.ErrAborted.
+func pickBackup(env Env, ms []backup.Manifest) (string, error) {
+	items := make([]picker.Item, len(ms))
+	for i, m := range ms {
+		items[i] = picker.Item{
+			Value:   m.ID,
+			Display: backupDisplay(m),
+			Preview: backupPreview(m),
+		}
+	}
+	sel, err := env.picker().Pick(items, picker.Options{
+		Prompt: "restore> ",
+		Header: "enter: restore this backup  esc: cancel",
+	})
+	if err != nil {
+		return "", err
+	}
+	if len(sel) == 0 {
+		return "", picker.ErrAborted
+	}
+	if sel[0] < 0 || sel[0] >= len(items) {
+		return "", fmt.Errorf("picker returned an invalid selection %v", sel)
+	}
+	return items[sel[0]].Value, nil
+}
+
+func backupApplied(m backup.Manifest) string {
+	if m.Applied {
+		return "applied"
+	}
+	return "not-applied"
+}
+
+func backupDisplay(m backup.Manifest) string {
+	move := "-"
+	if m.FolderMove != nil {
+		move = m.FolderMove.From + " -> " + m.FolderMove.To
+	}
+	return fmt.Sprintf("%s  %s  %s  %s", m.ID, m.Mode, move, backupApplied(m))
+}
+
+func backupPreview(m backup.Manifest) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Backup: %s\nCreated: %s\nMode: %s\n", m.ID, m.Created.UTC().Format(time.RFC3339), m.Mode)
+	if m.FolderMove != nil {
+		fmt.Fprintf(&b, "Folder move: %s -> %s\n", m.FolderMove.From, m.FolderMove.To)
+	} else {
+		b.WriteString("Folder move: none recorded\n")
+	}
+	fmt.Fprintf(&b, "State: %s\nEntries: %d entries\n", backupApplied(m), len(m.Entries))
 	return b.String()
 }

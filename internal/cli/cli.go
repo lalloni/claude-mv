@@ -462,6 +462,12 @@ func runRestore(args []string, stdout, stderr io.Writer, env Env) int {
 			return 1
 		}
 		id = ms[0].ID
+		if env.interactive(c.json) {
+			if id, err = pickBackup(env, ms); err != nil {
+				return pickerFailed(stderr, err)
+			}
+			fmt.Fprintf(stderr, "BACKUP: %s\n", id)
+		}
 	}
 	unlock, err := backup.Lock(l)
 	if err != nil {

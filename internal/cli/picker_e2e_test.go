@@ -340,3 +340,191 @@ func TestPickSessionsNoSessionsMessage(t *testing.T) {
 		t.Fatalf("err=%v", err)
 	}
 }
+
+// twoBackups applies, restores and applies again so two backups exist. The
+// newest (second) one is still applied.
+func twoBackups(t *testing.T, w *world) (oldID, newID string) {
+	t.Helper()
+	if code, _, e := w.run(w.from, w.to, "--apply", "--yes"); code != 0 {
+		t.Fatal(e)
+	}
+	if code, _, e := w.run("restore"); code != 0 {
+		t.Fatal(e)
+	}
+	w.now = w.now.Add(time.Minute)
+	if code, _, e := w.run(w.from, w.to, "--apply", "--yes"); code != 0 {
+		t.Fatal(e)
+	}
+	return "20261130T180000Z", "20261130T180100Z"
+}
+
+func TestRestorePicksBackupWhenInteractive(t *testing.T) {
+	w := newWorld(t)
+	oldID, newID := twoBackups(t, w)
+	fake := &picker.Fake{Select: []int{0}}
+	code, out, errs := w.runWith(fake, true, "restore")
+	if code != 0 || len(fake.Calls) != 1 {
+		t.Fatalf("code=%d calls=%d err=%s", code, len(fake.Calls), errs)
+	}
+	c := fake.Calls[0]
+	if c.Opts.Multi || len(c.Items) != 2 || c.Items[0].Value != newID || c.Items[1].Value != oldID {
+		t.Fatalf("call=%+v", c)
+	}
+	d := c.Items[0].Display
+	for _, s := range []string{newID, "dir", w.from + " -> " + w.to, "applied"} {
+		if !strings.Contains(d, s) {
+			t.Fatalf("display %q lacks %q", d, s)
+		}
+	}
+	if !strings.Contains(c.Items[0].Preview, newID) || !strings.Contains(c.Items[0].Preview, "entries") {
+		t.Fatalf("preview=%q", c.Items[0].Preview)
+	}
+	if !strings.Contains(errs, "BACKUP: "+newID) || strings.Contains(out, "BACKUP:") {
+		t.Fatalf("out=%s err=%s", out, errs)
+	}
+	if !exists(w.from) || exists(w.to) {
+		t.Fatal("not restored")
+	}
+}
+
+func TestRestoreSelectsOlderBackup(t *testing.T) {
+	w := newWorld(t)
+	oldID, _ := twoBackups(t, w)
+	fake := &picker.Fake{Select: []int{1}}
+	code, _, errs := w.runWith(fake, true, "restore", "--force")
+	if !strings.Contains(errs, "BACKUP: "+oldID) {
+		t.Fatalf("code=%d err=%s", code, errs)
+	}
+}
+
+func TestRestoreNoIDNonInteractiveStillLatest(t *testing.T) {
+	w := newWorld(t)
+	w.run(w.from, w.to, "--apply", "--yes")
+	fake := &picker.Fake{Select: []int{0}}
+	code, _, errs := w.runWith(fake, false, "restore")
+	if code != 0 || len(fake.Calls) != 0 || !exists(w.from) || exists(w.to) {
+		t.Fatalf("code=%d calls=%d err=%s", code, len(fake.Calls), errs)
+	}
+}
+
+func TestRestoreWithJSONNeverCallsPicker(t *testing.T) {
+	w := newWorld(t)
+	w.run(w.from, w.to, "--apply", "--yes")
+	fake := &picker.Fake{Select: []int{0}}
+	code, _, errs := w.runWith(fake, true, "restore", "--json")
+	if code != 0 || len(fake.Calls) != 0 || !exists(w.from) {
+		t.Fatalf("code=%d calls=%d err=%s", code, len(fake.Calls), errs)
+	}
+}
+
+func TestRestoreWithIDNeverCallsPicker(t *testing.T) {
+	w := newWorld(t)
+	w.run(w.from, w.to, "--apply", "--yes")
+	fake := &picker.Fake{Select: []int{0}}
+	code, _, errs := w.runWith(fake, true, "restore", "20261130T180000Z")
+	if code != 0 || len(fake.Calls) != 0 || !exists(w.from) {
+		t.Fatalf("code=%d calls=%d err=%s", code, len(fake.Calls), errs)
+	}
+}
+
+func TestRestorePickerCancelRestoresNothing(t *testing.T) {
+	w := newWorld(t)
+	w.run(w.from, w.to, "--apply", "--yes")
+	fake := &picker.Fake{Err: picker.ErrAborted}
+	code, out, errs := w.runWith(fake, true, "restore")
+	if code != 0 || out != "" || !strings.Contains(errs, "Aborted.") || len(fake.Calls) != 1 {
+		t.Fatalf("code=%d out=%q err=%s", code, out, errs)
+	}
+	if exists(w.from) || !exists(w.to) {
+		t.Fatal("tree changed")
+	}
+	if code, bo, _ := w.run("backups", "--json"); code != 0 || !strings.Contains(bo, "20261130T180000Z") {
+		t.Fatalf("backup gone: %s", bo)
+	}
+}
+
+func TestRestoreNoBackupsStillErrors(t *testing.T) {
+	w := newWorld(t)
+	fake := &picker.Fake{Select: []int{0}}
+	code, _, errs := w.runWith(fake, true, "restore")
+	if code != 1 || !strings.Contains(errs, "no backups") || len(fake.Calls) != 0 {
+		t.Fatalf("code=%d calls=%d err=%s", code, len(fake.Calls), errs)
+	}
+}
+
+func TestPickFlowAbortAtToChangesNothing(t *testing.T) {
+	w, _ := newPickWorld(t)
+	sp := &scripted3{selects: [][]int{{0}, {0, 2}}}
+	code, out, errs := w.runWithPicker(sp, true, "--pick", "--apply", "--yes")
+	if code != 0 || out != "" || !strings.Contains(errs, "Aborted.") || sp.n != 3 {
+		t.Fatalf("code=%d n=%d out=%q err=%s", code, sp.n, out, errs)
+	}
+	if exists(w.f.Layout.BackupsDir()) || !exists(w.f.ProjectDir(w.from)) || !exists(w.from) {
+		t.Fatal("changed")
+	}
+}
+
+func TestPickFlowAbortAtFromChangesNothing(t *testing.T) {
+	w, _ := newPickWorld(t)
+	sp := &scripted3{}
+	code, out, errs := w.runWithPicker(sp, true, "--pick", "--apply", "--yes")
+	if code != 0 || out != "" || !strings.Contains(errs, "Aborted.") || sp.n != 1 {
+		t.Fatalf("code=%d n=%d out=%q err=%s", code, sp.n, out, errs)
+	}
+	if exists(w.f.Layout.BackupsDir()) || !exists(w.f.ProjectDir(w.from)) || !exists(w.from) {
+		t.Fatal("changed")
+	}
+}
+
+func TestPickFlagMixedTTYExits2(t *testing.T) {
+	w, _ := newPickWorld(t)
+	fake := &picker.Fake{Select: []int{0}}
+	var out, errb bytes.Buffer
+	env := Env{Home: w.f.Root, IsTTY: func() bool { return true }, StderrTTY: func() bool { return false },
+		Picker: fake, CheckProc: func() error { return nil }, Proc: w.proc, Now: func() time.Time { return w.now }}
+	code := Run([]string{w.from, w.to, "--pick"}, strings.NewReader(""), &out, &errb, env)
+	if code != 2 || !strings.Contains(errb.String(), "--pick needs an interactive terminal") || len(fake.Calls) != 0 {
+		t.Fatalf("code=%d err=%s", code, errb.String())
+	}
+}
+
+func TestPickSessionsOutOfRangeIndexErrors(t *testing.T) {
+	w := newSessionWorld(t)
+	for _, bad := range [][]int{{3}, {-1}} {
+		env := Env{Picker: &picker.Fake{Select: bad}, Now: func() time.Time { return w.now }}
+		_, err := pickSessions(env, w.f.Layout, &bytes.Buffer{}, w.from)
+		if err == nil || errors.Is(err, picker.ErrAborted) {
+			t.Fatalf("%v: err=%v", bad, err)
+		}
+	}
+	// Through the CLI it is an error exit 1, not a panic.
+	sp := &scripted3{selects: [][]int{{0}, {7}}}
+	w2, _ := newPickWorld(t)
+	code, _, errs := w2.runWithPicker(sp, true, "--pick")
+	if code != 1 || !strings.Contains(errs, "invalid selection") {
+		t.Fatalf("code=%d err=%s", code, errs)
+	}
+}
+
+// scripted3 returns selects[i] on call i and aborts past the end.
+type scripted3 struct {
+	selects [][]int
+	n       int
+}
+
+func (s *scripted3) Pick(items []picker.Item, _ picker.Options) ([]int, error) {
+	i := s.n
+	s.n++
+	if i >= len(s.selects) {
+		return nil, picker.ErrAborted
+	}
+	return s.selects[i], nil
+}
+
+func (w *world) runWithPicker(p picker.Picker, tty bool, args ...string) (int, string, string) {
+	var out, errb bytes.Buffer
+	env := Env{Home: w.f.Root, IsTTY: func() bool { return tty }, StderrTTY: func() bool { return tty },
+		Picker: p, CheckProc: func() error { return nil }, Proc: w.proc, Now: func() time.Time { return w.now }}
+	code := Run(args, strings.NewReader(w.stdin), &out, &errb, env)
+	return code, out.String(), errb.String()
+}
