@@ -1,6 +1,7 @@
 package picker
 
 import (
+	"encoding/base64"
 	"fmt"
 	"sort"
 	"strconv"
@@ -40,7 +41,7 @@ func (fzfPicker) Pick(items []Item, opts Options) ([]int, error) {
 
 	in := make(chan string, len(items))
 	for i, it := range items {
-		in <- encodeLine(i, it)
+		in <- encodeLine(i, it, len(opts.PreviewCmd) > 0)
 	}
 	close(in)
 	fo.Input = in
@@ -102,6 +103,17 @@ func fzfArgs(items []Item, opts Options) []string {
 	} else {
 		args = append(args, "--no-multi")
 	}
+	if len(opts.PreviewCmd) > 0 {
+		quoted := make([]string, len(opts.PreviewCmd))
+		for i, a := range opts.PreviewCmd {
+			quoted[i] = shellQuote(a)
+		}
+		args = append(args,
+			"--with-shell=/bin/sh -c",
+			"--preview="+strings.Join(quoted, " ")+" {5}",
+			"--preview-window=right,50%,wrap")
+		return args
+	}
 	for _, it := range items {
 		if it.Preview != "" {
 			args = append(args,
@@ -114,42 +126,45 @@ func fzfArgs(items []Item, opts Options) []string {
 	return args
 }
 
-func encodeLine(i int, it Item) string {
-	return strconv.Itoa(i) + "\t" + oneLine(it.Display) + "\t" + oneLine(it.Search) + "\t" + encodePreview(it.Preview)
+// shellQuote single-quotes s for /bin/sh.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// Preview text comes from untrusted transcripts: it is capped so one huge
-// item cannot bloat the process or the fzf command line handling.
+// encodeLine builds INDEX \t DISPLAY \t SEARCH \t PREVIEW \t VALUE(base64).
+// The preview is skipped when a PreviewCmd is used.
+func encodeLine(i int, it Item, lazy bool) string {
+	pv := ""
+	if !lazy {
+		pv = encodePreview(it.Preview)
+	}
+	return strconv.Itoa(i) + "\t" + oneLine(it.Display) + "\t" + oneLine(it.Search) + "\t" + pv + "\t" +
+		base64.StdEncoding.EncodeToString([]byte(it.Value))
+}
+
+// Preview text comes from untrusted transcripts: the encoded text is capped
+// so one huge item cannot bloat the process or the fzf command line handling.
 const (
 	maxPreviewBytes = 16 << 10
 	maxPreviewLines = 200
 	truncatedMarker = "…(truncated)"
 )
 
-// truncatePreview cuts s to maxPreviewLines lines and maxPreviewBytes bytes,
-// on a rune boundary, and appends a marker when it cut anything.
-func truncatePreview(s string) string {
-	cut := false
-	if n := strings.Count(s, "\n"); n >= maxPreviewLines {
-		idx := 0
-		for k := 0; k < maxPreviewLines; k++ {
-			idx += strings.IndexByte(s[idx:], '\n') + 1
+// capLines keeps at most maxPreviewLines lines of s and reports whether it
+// cut anything.
+func capLines(s string) (string, bool) {
+	idx := 0
+	for k := 0; k < maxPreviewLines; k++ {
+		j := strings.IndexByte(s[idx:], '\n')
+		if j < 0 {
+			return s, false
 		}
-		if idx < len(s) {
-			s, cut = s[:idx-1], true
-		}
+		idx += j + 1
 	}
-	if len(s) > maxPreviewBytes {
-		i := maxPreviewBytes
-		for i > 0 && !utf8.RuneStart(s[i]) {
-			i--
-		}
-		s, cut = s[:i], true
+	if idx >= len(s) {
+		return s, false
 	}
-	if cut {
-		s += "\n" + truncatedMarker
-	}
-	return s
+	return s[:idx-1], true
 }
 
 // oneLine keeps a field on one line and free of the field delimiter.
@@ -158,7 +173,33 @@ func oneLine(s string) string {
 }
 
 // encodePreview escapes s for printf %b: every backslash is doubled, so the
-// only escapes left are the newlines and tabs written here.
+// only escapes left are the newlines and tabs written here. The result is at
+// most about maxPreviewBytes long, cut on a rune boundary and never inside an
+// escape pair, and ends with a marker when text was dropped.
 func encodePreview(s string) string {
-	return strings.NewReplacer("\x00", "", "\\", "\\\\", "\n", "\\n", "\t", "\\t", "\r", "").Replace(truncatePreview(s))
+	s, cut := capLines(s)
+	if len(s) > 2*maxPreviewBytes { // bound the work; the encoded cap applies below
+		s, cut = s[:2*maxPreviewBytes], true
+	}
+	enc := strings.NewReplacer("\x00", "", "\\", "\\\\", "\n", "\\n", "\t", "\\t", "\r", "").Replace(strings.ToValidUTF8(s, ""))
+	if len(enc) > maxPreviewBytes {
+		j := 0
+		for j < len(enc) {
+			step := 1
+			if enc[j] == '\\' {
+				step = 2
+			} else {
+				_, step = utf8.DecodeRuneInString(enc[j:])
+			}
+			if j+step > maxPreviewBytes {
+				break
+			}
+			j += step
+		}
+		enc, cut = enc[:j], true
+	}
+	if cut {
+		enc += "\\n" + truncatedMarker
+	}
+	return enc
 }

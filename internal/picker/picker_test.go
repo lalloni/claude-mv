@@ -1,6 +1,7 @@
 package picker
 
 import (
+	"encoding/base64"
 	"errors"
 	"reflect"
 	"strings"
@@ -74,8 +75,57 @@ func TestEncodePreviewTruncatesOnRuneBoundary(t *testing.T) {
 }
 
 func TestEncodeLineStripsNUL(t *testing.T) {
-	got := encodeLine(0, Item{Display: "a\x00b", Search: "c\x00d", Preview: "e\x00f"})
+	got := encodeLine(0, Item{Display: "a\x00b", Search: "c\x00d", Preview: "e\x00f"}, false)
 	if strings.ContainsRune(got, 0) {
 		t.Fatalf("NUL survived: %q", got)
+	}
+}
+
+func TestEncodePreviewCapAppliesToEncodedSize(t *testing.T) {
+	// Backslashes double when encoded; the encoded text must still fit.
+	got := encodePreview(strings.Repeat(`\`, maxPreviewBytes))
+	if len(got) > maxPreviewBytes+32 {
+		t.Fatalf("encoded len = %d", len(got))
+	}
+	body, ok := strings.CutSuffix(got, `\n`+truncatedMarker)
+	if !ok {
+		t.Fatalf("no marker: %q", got[len(got)-20:])
+	}
+	if len(body)%2 != 0 || strings.Trim(body, `\`) != "" {
+		t.Fatalf("cut inside an escape pair (len %d)", len(body))
+	}
+	// Newline escapes are pairs too: an odd limit must not split `\n`.
+	got = encodePreview(strings.Repeat("a\n", maxPreviewBytes))
+	body, _ = strings.CutSuffix(got, `\n`+truncatedMarker)
+	if strings.HasSuffix(body, `\`) && !strings.HasSuffix(body, `\n`) {
+		t.Fatalf("dangling backslash: %q", body[len(body)-5:])
+	}
+}
+
+func TestFzfArgsPreviewCmdQuotesAndWins(t *testing.T) {
+	args := fzfArgs([]Item{{Preview: "static"}}, Options{PreviewCmd: []string{"/bin/it's", "__preview", "a b"}})
+	var pv string
+	for _, a := range args {
+		if strings.HasPrefix(a, "--preview=") {
+			pv = a
+		}
+	}
+	want := `--preview='/bin/it'\''s' '__preview' 'a b' {5}`
+	if pv != want {
+		t.Fatalf("preview = %q, want %q", pv, want)
+	}
+	if strings.Contains(strings.Join(args, " "), "printf") {
+		t.Fatal("static preview used despite PreviewCmd")
+	}
+}
+
+func TestEncodeLineCarriesBase64Value(t *testing.T) {
+	got := strings.Split(encodeLine(3, Item{Value: "/a'b $(x)\ttab é", Display: "d"}, true), "\t")
+	if len(got) != 5 || got[0] != "3" || got[3] != "" {
+		t.Fatalf("fields = %q", got)
+	}
+	dec, err := base64.StdEncoding.DecodeString(got[4])
+	if err != nil || string(dec) != "/a'b $(x)\ttab é" {
+		t.Fatalf("value field = %q (%v)", got[4], err)
 	}
 }

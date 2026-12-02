@@ -86,6 +86,7 @@ func (l *lockedBuffer) String() string {
 
 type ptyRun struct {
 	t      *testing.T
+	dir    string // the spike's working directory
 	ptmx   *os.File
 	tty    *os.File
 	cmd    *exec.Cmd
@@ -128,8 +129,9 @@ func startSpike(t *testing.T, cfg runCfg) *ptyRun {
 		t.Fatalf("set pty size: %v", err)
 	}
 
-	r := &ptyRun{t: t, ptmx: ptmx, tty: tty, done: make(chan struct{})}
+	r := &ptyRun{t: t, dir: t.TempDir(), ptmx: ptmx, tty: tty, done: make(chan struct{})}
 	cmd := exec.Command(bin, append(cfg.args, itemsFile)...)
+	cmd.Dir = r.dir
 	cmd.Env = append(os.Environ(), "TERM=xterm-256color", "FZF_DEFAULT_OPTS=hostile --tmux", "FZF_DEFAULT_OPTS_FILE=")
 	var stdinW *os.File
 	if cfg.stdinPipe {
@@ -407,11 +409,9 @@ func TestFzfTwoPicksInOneProcess(t *testing.T) {
 }
 
 func TestFzfPreviewShowsShellMetacharactersLiterally(t *testing.T) {
-	// The preview command runs in this test's working directory, so a
-	// relative, short name keeps the wrapped preview readable.
-	const mark = "MARK-picker-test"
-	_ = os.Remove(mark)
-	t.Cleanup(func() { _ = os.Remove(mark) })
+	// The preview command runs in the spike's working directory (a fresh temp
+	// dir), so a relative name is enough to detect execution.
+	const mark = "MARK"
 	hostile := "$(touch " + mark + ")\n`touch " + mark + "`\n; touch " + mark + "\n\"x\" 'y' \\n"
 	r := startSpike(t, runCfg{items: []Item{{Value: "/h", Display: "hostile", Preview: "BEGIN\n" + hostile + "\nEND"}}})
 	off := r.waitScreen(0, `spike>`)
@@ -425,7 +425,31 @@ func TestFzfPreviewShowsShellMetacharactersLiterally(t *testing.T) {
 	}
 	r.typeKeys("\x1b")
 	r.assertExitOK(r.wait())
-	if _, err := os.Stat(mark); err == nil {
+	if _, err := os.Stat(filepath.Join(r.dir, mark)); err == nil {
 		t.Fatal("MARK file exists: preview text was executed by a shell")
+	}
+}
+
+func TestFzfLazyPreviewCmdDecodesHighlightedValue(t *testing.T) {
+	items := []Item{
+		{Value: "$(touch MARK)`touch MARK`'q\"é", Display: "first", Preview: "STATIC-IGNORED"},
+		{Value: "second\tvalue ; touch MARK", Display: "second"},
+	}
+	r := startSpike(t, runCfg{items: items, args: []string{"-lazy-preview"}})
+	off := r.waitScreen(0, `spike>`)
+	off = r.waitScreen(off, `2/2`)
+	r.waitScreen(0, "DECODED<\\$\\(touch MARK\\)`touch MARK`'q\"é>")
+	r.typeKeys("\x0e") // ctrl-n: highlight the second item
+	r.waitScreen(off, `DECODED<second`)
+	if strings.Contains(r.screen.String(), "STATIC-IGNORED") {
+		t.Fatal("static preview shown although PreviewCmd is set")
+	}
+	r.typeKeys("\r")
+	r.assertExitOK(r.wait())
+	if got := r.stdout.String(); got != "[1]\n" {
+		t.Fatalf("stdout = %q, want [1] (index field must stay the accepted one)", got)
+	}
+	if _, err := os.Stat(filepath.Join(r.dir, "MARK")); err == nil {
+		t.Fatal("MARK exists: a Value reached a shell unquoted")
 	}
 }

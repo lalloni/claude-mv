@@ -102,6 +102,7 @@ func ListProjects(l Layout) ([]ProjectInfo, error) {
 type sessionFile struct {
 	name string
 	mod  time.Time
+	size int64
 }
 
 // sessionFiles lists top-level .jsonl files of dir, newest first.
@@ -122,7 +123,7 @@ func sessionFiles(dir string) ([]sessionFile, error) {
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, sessionFile{e.Name(), info.ModTime()})
+		out = append(out, sessionFile{e.Name(), info.ModTime(), info.Size()})
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if !out[i].mod.Equal(out[j].mod) {
@@ -166,25 +167,33 @@ type LightSession struct {
 // ListSessionsLight lists top-level .jsonl files in slugDir, newest first,
 // without parsing whole files.
 func ListSessionsLight(slugDir string) ([]LightSession, error) {
-	entries, err := os.ReadDir(slugDir)
+	return listSessionsLight(slugDir, -1)
+}
+
+// NewestSessionTitles is ListSessionsLight for the newest n sessions only:
+// every .jsonl is stat'ed (never opened), then only the newest n are read.
+func NewestSessionTitles(slugDir string, n int) ([]LightSession, error) {
+	if n < 0 {
+		n = 0
+	}
+	return listSessionsLight(slugDir, n)
+}
+
+// listSessionsLight reads the head and tail of the newest limit sessions
+// (all when limit < 0).
+func listSessionsLight(slugDir string, limit int) ([]LightSession, error) {
+	files, err := sessionFiles(slugDir)
 	if err != nil {
 		return nil, err
 	}
 	var out []LightSession
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".jsonl") {
-			continue
+	for _, f := range files {
+		if limit >= 0 && len(out) >= limit {
+			break
 		}
-		info, err := e.Info()
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		path := filepath.Join(slugDir, e.Name())
-		s := LightSession{ID: strings.TrimSuffix(e.Name(), ".jsonl"), File: path, Size: info.Size(), ModTime: info.ModTime()}
-		err = eachLineLimited(path, HeadReadLimit, func(line []byte) bool {
+		path := filepath.Join(slugDir, f.name)
+		s := LightSession{ID: strings.TrimSuffix(f.name, ".jsonl"), File: path, Size: f.size, ModTime: f.mod}
+		err := eachLineLimited(path, HeadReadLimit, func(line []byte) bool {
 			var v struct {
 				Type    string `json:"type"`
 				Message struct {
@@ -207,11 +216,5 @@ func ListSessionsLight(slugDir string) ([]LightSession, error) {
 		}
 		out = append(out, s)
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if !out[i].ModTime.Equal(out[j].ModTime) {
-			return out[i].ModTime.After(out[j].ModTime)
-		}
-		return out[i].ID < out[j].ID
-	})
 	return out, nil
 }

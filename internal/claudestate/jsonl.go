@@ -36,6 +36,10 @@ func eachLine(path string, fn func(line []byte) bool) error {
 // eachLineLimited.
 var bytesReadHook func(n int)
 
+// openHook, when set by tests, observes every session file opened by the
+// bounded readers.
+var openHook func(path string)
+
 type countingReader struct{ r io.Reader }
 
 func (c countingReader) Read(p []byte) (int, error) {
@@ -50,6 +54,9 @@ func (c countingReader) Read(p []byte) (int, error) {
 // file. A final line cut by the limit is still delivered; callers tolerate
 // unparseable lines.
 func eachLineLimited(path string, limit int64, fn func(line []byte) bool) error {
+	if openHook != nil {
+		openHook(path)
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return err

@@ -148,6 +148,8 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, env Env) int 
 	case "help":
 		fmt.Fprint(stdout, usage)
 		return 0
+	case previewCmdName:
+		return runPreview(args[1:], stdout, env)
 	case "restore":
 		return runRestore(args[1:], stdout, stderr, env)
 	case "backups":

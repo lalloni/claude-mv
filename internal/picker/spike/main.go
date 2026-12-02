@@ -5,6 +5,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -16,9 +17,20 @@ import (
 )
 
 func main() {
+	// Helper mode: print the base64-decoded last argument (a PreviewCmd stand-in).
+	if len(os.Args) > 2 && os.Args[1] == "__decode" {
+		dec, err := base64.StdEncoding.DecodeString(os.Args[len(os.Args)-1])
+		if err != nil {
+			fmt.Println("DECODE-ERROR", err)
+			return
+		}
+		fmt.Printf("DECODED<%s>\n", dec)
+		return
+	}
 	multi := flag.Bool("multi", false, "multi-select")
 	repeat := flag.Int("repeat", 1, "number of picks in this process")
 	waitSignal := flag.Bool("wait-signal", false, "after picking, print READY on stderr and wait for a signal")
+	lazy := flag.Bool("lazy-preview", false, "use PreviewCmd (this binary's __decode mode)")
 	flag.Parse()
 	if flag.NArg() != 1 {
 		fmt.Fprintln(os.Stderr, "usage: spike [-multi] [-repeat N] [-wait-signal] ITEMS.json")
@@ -35,8 +47,17 @@ func main() {
 		os.Exit(2)
 	}
 	p := picker.NewFzf()
+	var previewCmd []string
+	if *lazy {
+		exe, err := os.Executable()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		previewCmd = []string{exe, "__decode", "it's a b"}
+	}
 	for range *repeat {
-		sel, err := p.Pick(items, picker.Options{Prompt: "spike> ", Header: "SPIKE-HEADER", Multi: *multi})
+		sel, err := p.Pick(items, picker.Options{Prompt: "spike> ", Header: "SPIKE-HEADER", Multi: *multi, PreviewCmd: previewCmd})
 		if errors.Is(err, picker.ErrAborted) {
 			fmt.Fprintln(os.Stderr, "aborted")
 			return

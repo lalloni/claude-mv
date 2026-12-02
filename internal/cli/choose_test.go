@@ -3,6 +3,7 @@ package cli
 import (
 	"bufio"
 	"bytes"
+	"encoding/base64"
 	"errors"
 	"os"
 	"path/filepath"
@@ -89,16 +90,22 @@ func TestChooseProjectBuildsItemsAndReturnsPath(t *testing.T) {
 	if call.Opts.Prompt != "FROM> " {
 		t.Fatalf("prompt = %q", call.Opts.Prompt)
 	}
-	var paths []string
-	for _, it := range call.Items {
-		paths = append(paths, it.Value)
-		if strings.Contains(it.Value, older) {
+	// Value is the slug dir the lazy preview helper decodes, in
+	// newest-first order: newer, gone (72h), bad slug (1000h); older excluded.
+	wantDirs := []string{f.ProjectDir(newer), f.ProjectDir(gone), bad}
+	if len(call.Items) != 3 {
+		t.Fatalf("%d items", len(call.Items))
+	}
+	for i, it := range call.Items {
+		if it.Value != wantDirs[i] {
+			t.Fatalf("item %d value = %q, want %q", i, it.Value, wantDirs[i])
+		}
+		if it.Preview != "" || it.Search != "" {
+			t.Fatalf("item %d: Preview=%q Search=%q, want both empty", i, it.Preview, it.Search)
+		}
+		if strings.Contains(it.Display, older) {
 			t.Fatalf("excluded project listed: %+v", it)
 		}
-	}
-	// newest first: newer, gone (72h), bad slug (1000h); older excluded.
-	if len(paths) != 3 || paths[0] != newer || paths[1] != gone || paths[2] != "-bad-slug" {
-		t.Fatalf("order = %v", paths)
 	}
 	it0 := call.Items[0]
 	for _, w := range []string{newer, "1 session", "1h ago"} {
@@ -109,26 +116,22 @@ func TestChooseProjectBuildsItemsAndReturnsPath(t *testing.T) {
 	if strings.Contains(it0.Display, "missing") || strings.Contains(it0.Display, "?") {
 		t.Fatalf("unexpected marker: %q", it0.Display)
 	}
-	if !strings.Contains(call.Items[1].Display, "missing") {
+	if !strings.Contains(call.Items[1].Display, gone) || !strings.Contains(call.Items[1].Display, "missing") {
 		t.Fatalf("missing marker absent: %q", call.Items[1].Display)
 	}
-	if !strings.Contains(call.Items[2].Display, "?") {
+	if !strings.HasSuffix(call.Items[2].Display, "?") || !strings.Contains(call.Items[2].Display, "-bad-slug") {
 		t.Fatalf("? marker absent: %q", call.Items[2].Display)
 	}
-	if !strings.Contains(it0.Preview, "s1") && it0.Preview == "" {
-		t.Fatalf("empty preview")
-	}
-	if strings.Contains(call.Items[2].Preview, "\x00") || call.Items[2].Preview == "" {
-		t.Fatalf("bad preview: %q", call.Items[2].Preview)
+	// The preview is lazy: a command re-executing this binary, never built here.
+	pc := call.Opts.PreviewCmd
+	if len(pc) != 5 || pc[1] != "__preview" || pc[2] != "project" || pc[3] != "--claude-dir" || pc[4] != f.Layout.ClaudeDir {
+		t.Fatalf("PreviewCmd = %q", pc)
 	}
 }
 
-func TestChooseProjectPreviewListsTitlesNewestFirst(t *testing.T) {
+func TestPreviewHelperPrintsNewestTitlesAndRefusesOutsideProjects(t *testing.T) {
 	f := testfixture.New(t)
 	cwd := filepath.Join(f.Root, "p")
-	if err := os.MkdirAll(cwd, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	dir := f.AddProject(cwd)
 	now := time.Now()
 	for i, prompt := range []string{"first prompt", "second prompt", "third prompt"} {
@@ -137,14 +140,34 @@ func TestChooseProjectPreviewListsTitlesNewestFirst(t *testing.T) {
 		ts := now.Add(-time.Duration(3-i) * time.Hour)
 		_ = os.Chtimes(filepath.Join(dir, id+".jsonl"), ts, ts)
 	}
-	fake := &picker.Fake{Select: []int{0}}
-	if _, err := chooseProject(Env{Picker: fake}, f.Layout, &bytes.Buffer{}, "TO", ""); err != nil {
-		t.Fatal(err)
+	enc := func(p string) string { return base64.StdEncoding.EncodeToString([]byte(p)) }
+	var out bytes.Buffer
+	code := runPreview([]string{"project", "--claude-dir", f.Layout.ClaudeDir, enc(dir)}, &out, Env{})
+	lines := strings.Split(strings.TrimRight(out.String(), "\n"), "\n")
+	if code != 0 || len(lines) != 3 || !strings.HasPrefix(lines[0], "third prompt  1h ago") || !strings.HasPrefix(lines[2], "first prompt  3h ago") {
+		t.Fatalf("code=%d out=%q", code, out.String())
 	}
-	pv := fake.Calls[0].Items[0].Preview
-	i1, i3 := strings.Index(pv, "third prompt"), strings.Index(pv, "first prompt")
-	if i1 < 0 || i3 < 0 || i1 > i3 || strings.Count(pv, "\n") != 2 {
-		t.Fatalf("preview = %q", pv)
+	for _, bad := range []string{f.Root, f.Layout.ProjectsDir(), filepath.Join(f.Layout.ProjectsDir(), "..", ".."), filepath.Join(f.Layout.ProjectsDir(), "..", "x"), "/etc", "relative/dir"} {
+		out.Reset()
+		if code := runPreview([]string{"project", "--claude-dir", f.Layout.ClaudeDir, enc(bad)}, &out, Env{}); code != 2 || out.Len() != 0 {
+			t.Fatalf("%q: code=%d out=%q, want refusal", bad, code, out.String())
+		}
+	}
+	// Failures show nothing and succeed.
+	for _, args := range [][]string{
+		{"project", "--claude-dir", f.Layout.ClaudeDir, "!!notbase64"},
+		{"project", "--claude-dir", f.Layout.ClaudeDir, enc(filepath.Join(f.Layout.ProjectsDir(), "missing"))},
+		{"nonsense"}, {},
+	} {
+		out.Reset()
+		if code := runPreview(args, &out, Env{}); code != 0 || out.Len() != 0 {
+			t.Fatalf("%q: code=%d out=%q", args, code, out.String())
+		}
+	}
+	// Through Run too, without a terminal.
+	var rout, rerr bytes.Buffer
+	if code := Run([]string{"__preview", "project", "--claude-dir", f.Layout.ClaudeDir, enc(dir)}, strings.NewReader(""), &rout, &rerr, Env{}); code != 0 || !strings.Contains(rout.String(), "third prompt") {
+		t.Fatalf("Run: code=%d out=%q", code, rout.String())
 	}
 }
 
@@ -186,10 +209,16 @@ func TestChooseProjectNoProjectsIsError(t *testing.T) {
 	if err == nil || errors.Is(err, picker.ErrAborted) || !strings.Contains(err.Error(), "no Claude projects found under "+f.Layout.ProjectsDir()) {
 		t.Fatalf("err = %v", err)
 	}
-	// Everything excluded behaves the same.
-	f2, _, _, _ := chooseFixture(t)
-	if _, err := chooseProject(Env{Picker: fake}, f2.Layout, &bytes.Buffer{}, "FROM", "nope"); err != nil {
-		t.Fatal(err)
+	// Excluding the only project behaves the same.
+	f2 := testfixture.New(t)
+	only := filepath.Join(f2.Root, "only")
+	f2.AddProject(only, "s1")
+	_, err = chooseProject(Env{Picker: fake}, f2.Layout, &bytes.Buffer{}, "FROM", only)
+	if err == nil || !strings.Contains(err.Error(), "no Claude projects found under "+f2.Layout.ProjectsDir()) {
+		t.Fatalf("exclude-only err = %v", err)
+	}
+	if len(fake.Calls) != 0 {
+		t.Fatal("picker called with no items")
 	}
 }
 

@@ -18,6 +18,11 @@ type Options struct {
 	Prompt string
 	Header string
 	Multi  bool
+	// PreviewCmd, when set, is the argv prefix of a command the list runs for
+	// the highlighted item only; the item's Value is appended as one
+	// argument, base64-encoded (std encoding). It takes precedence over
+	// Item.Preview. Use it when building previews up front would be costly.
+	PreviewCmd []string
 }
 
 // ErrAborted reports that the user cancelled the pick (Esc, Ctrl-C, Ctrl-D)

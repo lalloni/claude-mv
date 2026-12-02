@@ -2,9 +2,12 @@ package cli
 
 import (
 	"bufio"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -31,16 +34,18 @@ func chooseProject(env Env, l claudestate.Layout, stderr io.Writer, label, exclu
 			continue
 		}
 		chosen = append(chosen, p)
-		items = append(items, picker.Item{
-			Value:   p.Path,
-			Display: projectDisplay(p, now),
-			Preview: projectPreview(p, now),
-		})
+		// Value is the slug dir that the lazy preview helper decodes; the
+		// caller gets p.Path from chosen.
+		items = append(items, picker.Item{Value: p.Dir, Display: projectDisplay(p, now)})
 	}
 	if len(items) == 0 {
 		return "", fmt.Errorf("no Claude projects found under %s", l.ProjectsDir())
 	}
-	sel, err := env.picker().Pick(items, picker.Options{Prompt: label + "> "})
+	opts := picker.Options{Prompt: label + "> "}
+	if exe, err := os.Executable(); err == nil {
+		opts.PreviewCmd = []string{exe, previewCmdName, "project", "--claude-dir", l.ClaudeDir}
+	}
+	sel, err := env.picker().Pick(items, opts)
 	if errors.Is(err, picker.ErrNoItems) {
 		return "", fmt.Errorf("no Claude projects found under %s", l.ProjectsDir())
 	}
@@ -73,20 +78,40 @@ func projectDisplay(p claudestate.ProjectInfo, now time.Time) string {
 	return d
 }
 
-// projectPreview lists the newest session titles, one per line.
-func projectPreview(p claudestate.ProjectInfo, now time.Time) string {
-	ss, err := claudestate.ListSessionsLight(p.Dir)
+// previewCmdName is the hidden subcommand the picker re-executes for previews.
+const previewCmdName = "__preview"
+
+// runPreview is the internal preview helper invoked by the picker:
+//
+//	claude-mv __preview project --claude-dir DIR BASE64(slug dir)
+//
+// It prints the newest session titles of that project to stdout. A preview
+// never shows an error: failures print nothing and exit 0, except a slug dir
+// outside DIR/projects, which is refused with exit 2.
+func runPreview(args []string, stdout io.Writer, env Env) int {
+	if len(args) < 4 || args[0] != "project" || args[1] != "--claude-dir" {
+		return 0
+	}
+	raw, err := base64.StdEncoding.DecodeString(args[len(args)-1])
+	if err != nil || len(args) != 4 {
+		return 0
+	}
+	projects := filepath.Clean(claudestate.Layout{ClaudeDir: args[2]}.ProjectsDir())
+	dir := filepath.Clean(string(raw))
+	rel, err := filepath.Rel(projects, dir)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return 2
+	}
+	ss, err := claudestate.NewestSessionTitles(dir, previewSessions)
 	if err != nil {
-		return "(unreadable)"
+		return 0
 	}
+	now := env.now()
 	if len(ss) == 0 {
-		return "(no sessions)"
+		fmt.Fprintln(stdout, "(no sessions)")
+		return 0
 	}
-	if len(ss) > previewSessions {
-		ss = ss[:previewSessions]
-	}
-	lines := make([]string, len(ss))
-	for i, s := range ss {
+	for _, s := range ss {
 		title := s.Title
 		if title == "" {
 			title = s.FirstPrompt
@@ -94,9 +119,9 @@ func projectPreview(p claudestate.ProjectInfo, now time.Time) string {
 		if title = truncate(title, 80); title == "" {
 			title = "(untitled)"
 		}
-		lines[i] = fmt.Sprintf("%s  %s", title, relAge(now, s.ModTime))
+		fmt.Fprintf(stdout, "%s  %s\n", title, relAge(now, s.ModTime))
 	}
-	return strings.Join(lines, "\n")
+	return 0
 }
 
 // relAge formats t relative to now ("5m ago", "3h ago", "2d ago").

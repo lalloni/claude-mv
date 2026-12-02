@@ -26,6 +26,9 @@ const (
 // run record is needed. The last custom-title wins, else the last ai-title,
 // else "". A title only found before the widened window is not seen.
 func SessionTitle(path string) (string, error) {
+	if openHook != nil {
+		openHook(path)
+	}
 	f, err := os.Open(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", nil
