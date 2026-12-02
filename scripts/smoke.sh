@@ -146,6 +146,20 @@ CM "$ALPHA" "$BETA" --apply --yes --json > /dev/null 2>&1 < /dev/null || fail "a
 CM restore < /dev/null > /dev/null 2> "$TMP/rl.err" || { cat "$TMP/rl.err" >&2; fail "restore with no id and no terminal failed"; }
 [ -d "$ALPHA/src" ] && [ ! -e "$BETA" ] || fail "restore without id did not restore the latest"
 
+# stdin AND stderr both on /dev/null: a char device that is not a terminal.
+# A mode-bit terminal check would open a picker here; the real one must not.
+within() { perl -e 'alarm 20; exec @ARGV' -- "$@"; }
+step "non-interactive: /dev/null for stdin and stderr"
+set +e; within "$BIN" list-sessions --claude-dir "$CDIR" --claude-json "$CJSON" < /dev/null > /dev/null 2> /dev/null; rc=$?; set -e
+[ "$rc" -eq 2 ] || fail "list-sessions (stdin+stderr /dev/null) exited $rc, want 2"
+set +e; within "$BIN" < /dev/null > /dev/null 2> /dev/null; rc=$?; set -e
+[ "$rc" -eq 2 ] || fail "bare claude-mv (stdin+stderr /dev/null) exited $rc, want 2"
+sleep 1
+CM "$ALPHA" "$BETA" --apply --yes --json > /dev/null 2>&1 < /dev/null || fail "apply for /dev/null restore failed"
+set +e; within "$BIN" restore --claude-dir "$CDIR" --claude-json "$CJSON" < /dev/null > /dev/null 2> /dev/null; rc=$?; set -e
+[ "$rc" -eq 0 ] || fail "restore (stdin+stderr /dev/null) exited $rc, want 0"
+[ -d "$ALPHA/src" ] && [ ! -e "$BETA" ] || fail "restore (stdin+stderr /dev/null) did not restore the latest"
+
 step "install-skill --dir"
 "$BIN" install-skill --dir "$TMP/skilldir" > /dev/null || fail "install-skill failed"
 [ -s "$TMP/skilldir/skills/claude-mv/SKILL.md" ] || fail "SKILL.md missing"

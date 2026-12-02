@@ -8,7 +8,9 @@ live under a slug of the old path, `history.jsonl` and `~/.claude.json` still
 name the old path, and the trust and tool settings are gone. `claude-mv` moves
 the folder and rewrites all of that state, or moves selected sessions from one
 project to another. It is a single static Go binary for darwin
-and linux, usable from a terminal and from inside Claude Code. On a terminal, anything you leave out is chosen with a fuzzy picker (see [Interactive pickers](#interactive-pickers)).
+and linux, usable from a terminal and from inside Claude Code. On a terminal, anything
+you leave out is chosen with a fuzzy picker (see
+[Interactive pickers](#interactive-pickers)).
 
 What it touches:
 
@@ -166,8 +168,10 @@ sessions, then TO. `restore ID` is never interactive.
   missing parameter is the usual usage error (exit 2), and `restore` without
   an id restores the latest backup, as before. `--pick` in those cases exits 2
   (an older release accepted `--pick 2>log`; it now needs a stderr terminal).
-- **Cancel.** Esc, Ctrl-C, Ctrl-D, an empty selection, or EOF at the TO prompt
-  prints `Aborted.` to stderr, exits 0 and changes nothing.
+- **Cancel.** In a picker, Esc, Ctrl-C, Ctrl-D or an empty selection prints
+  `Aborted.` to stderr, exits 0 and changes nothing. At the plain-text TO
+  prompt (directory mode) only EOF (Ctrl-D) or an empty line does that;
+  Ctrl-C there is an ordinary SIGINT and kills the process.
 - **Echo.** The chosen value is echoed to stderr (`FROM: ...`, `TO: ...`,
   `BACKUP: ...`); stdout carries only the normal command output. Your
   `$FZF_DEFAULT_OPTS` is deliberately ignored.
