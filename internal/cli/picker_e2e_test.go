@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"claude-mv/internal/backup"
+	"claude-mv/internal/claudestate"
 	"claude-mv/internal/picker"
 )
 
@@ -234,7 +235,7 @@ func TestPickSessionsMultiSelectReturnsIDs(t *testing.T) {
 	fake := &picker.Fake{Select: []int{2, 0, 0}}
 	var errb bytes.Buffer
 	env := Env{Picker: fake, Now: func() time.Time { return w.now }}
-	ids, err := pickSessions(env, w.f.Layout, &errb, w.from)
+	ids, err := pickSessions(env, &errb, w.f.ProjectDir(w.from), w.from)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +257,7 @@ func TestPickSessionsMultiSelectReturnsIDs(t *testing.T) {
 func TestPickSessionsEmptySelectionAborts(t *testing.T) {
 	w := newSessionWorld(t)
 	env := Env{Picker: &picker.Fake{Select: nil}, Now: func() time.Time { return w.now }}
-	_, err := pickSessions(env, w.f.Layout, &bytes.Buffer{}, w.from)
+	_, err := pickSessions(env, &bytes.Buffer{}, w.f.ProjectDir(w.from), w.from)
 	if !errors.Is(err, picker.ErrAborted) {
 		t.Fatalf("err=%v", err)
 	}
@@ -336,7 +337,7 @@ func TestPickSessionsNoSessionsMessage(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	_, err := pickSessions(env, w.f.Layout, &bytes.Buffer{}, w.from)
+	_, err := pickSessions(env, &bytes.Buffer{}, w.f.ProjectDir(w.from), w.from)
 	if err == nil || !strings.Contains(err.Error(), "no sessions found in "+w.from) {
 		t.Fatalf("err=%v", err)
 	}
@@ -551,7 +552,7 @@ func TestPickSessionsOutOfRangeIndexErrors(t *testing.T) {
 	w := newSessionWorld(t)
 	for _, bad := range [][]int{{3}, {-1}} {
 		env := Env{Picker: &picker.Fake{Select: bad}, Now: func() time.Time { return w.now }}
-		_, err := pickSessions(env, w.f.Layout, &bytes.Buffer{}, w.from)
+		_, err := pickSessions(env, &bytes.Buffer{}, w.f.ProjectDir(w.from), w.from)
 		if err == nil || errors.Is(err, picker.ErrAborted) {
 			t.Fatalf("%v: err=%v", bad, err)
 		}
@@ -586,4 +587,157 @@ func (w *world) runWithPicker(p picker.Picker, tty bool, args ...string) (int, s
 		Picker: p, CheckProc: func() error { return nil }, Proc: w.proc, Now: func() time.Time { return w.now }}
 	code := Run(args, strings.NewReader(w.stdin), &out, &errb, env)
 	return code, out.String(), errb.String()
+}
+
+// addUnknownProject adds a slug dir whose sessions record no cwd, so its path
+// cannot be recovered (the `?` project).
+func addUnknownProject(t *testing.T, w *world) (slugName string) {
+	t.Helper()
+	slugName = "-weird-nocwd"
+	dir := filepath.Join(w.f.Layout.ProjectsDir(), slugName)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	line := `{"type":"user","message":{"content":"hello weird"}}` + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "w1.jsonl"), []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(filepath.Join(dir, "w1.jsonl"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	return slugName
+}
+
+// projectIndex returns the index of the project with the given slug in the
+// order the picker shows (newest first, as ListProjects returns).
+func projectIndex(t *testing.T, w *world, slugName string, existingOnly bool) int {
+	t.Helper()
+	ps, err := claudestate.ListProjects(w.f.Layout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := 0
+	for _, p := range ps {
+		if existingOnly && (!p.PathKnown || !p.Exists) {
+			continue
+		}
+		if p.Slug == slugName {
+			return i
+		}
+		i++
+	}
+	t.Fatalf("project %s not listed", slugName)
+	return -1
+}
+
+func TestListSessionsPickedUnknownPathProjectListsItsSessions(t *testing.T) {
+	w, _ := newPickWorld(t)
+	slugName := addUnknownProject(t, w)
+	fake := &picker.Fake{Select: []int{projectIndex(t, w, slugName, false)}}
+	code, out, errs := w.runWith(fake, true, "list-sessions")
+	if code != 0 || !strings.Contains(out, "w1") || strings.Contains(errs, "no Claude project") {
+		t.Fatalf("code=%d out=%s err=%s", code, out, errs)
+	}
+	var shown bool
+	for _, it := range fake.Calls[0].Items {
+		if strings.Contains(it.Display, slugName) && strings.HasSuffix(it.Display, "?") {
+			shown = true
+		}
+	}
+	if !shown {
+		t.Fatalf("? marker not shown: %+v", fake.Calls[0].Items)
+	}
+}
+
+func TestListSessionsPickedMissingProjectListsItsSessions(t *testing.T) {
+	w, other := newPickWorld(t)
+	if err := os.RemoveAll(other); err != nil {
+		t.Fatal(err)
+	}
+	fake := &picker.Fake{Select: []int{projectIndex(t, w, filepath.Base(w.f.ProjectDir(other)), false)}}
+	code, out, errs := w.runWith(fake, true, "list-sessions")
+	if code != 0 || !strings.Contains(out, "o1") {
+		t.Fatalf("code=%d out=%s err=%s", code, out, errs)
+	}
+}
+
+func TestMoveFromPickedUnknownPathProjectIsRefused(t *testing.T) {
+	w, _ := newPickWorld(t)
+	slugName := addUnknownProject(t, w)
+	fake := &picker.Fake{Select: []int{projectIndex(t, w, slugName, false)}}
+	code, out, errs := w.runWith(fake, true)
+	want := "claude-mv: path unknown for project " + slugName + "; pass FROM explicitly"
+	if code != 1 || !strings.Contains(errs, want) || out != "" || len(fake.Calls) != 1 {
+		t.Fatalf("code=%d calls=%d out=%q err=%s", code, len(fake.Calls), out, errs)
+	}
+	if exists(w.f.Layout.BackupsDir()) {
+		t.Fatal("changed")
+	}
+}
+
+func TestMoveToPickerNeverOffersUnknownOrMissingProjects(t *testing.T) {
+	w, other := newPickWorld(t)
+	slugName := addUnknownProject(t, w)
+	gone := filepath.Join(w.base, "work", "gone")
+	w.f.AddProject(gone, "g1") // never created on disk: missing
+	sp := &scripted3{selects: [][]int{{projectIndex(t, w, filepath.Base(w.f.ProjectDir(w.from)), false)}, {0}}}
+	var calls [][]picker.Item
+	rec := pickerFunc(func(items []picker.Item, o picker.Options) ([]int, error) {
+		calls = append(calls, items)
+		return sp.Pick(items, o)
+	})
+	code, _, errs := w.runWithPicker(rec, true, "--session", "s1")
+	if code != 0 || len(calls) != 2 {
+		t.Fatalf("code=%d calls=%d err=%s", code, len(calls), errs)
+	}
+	for _, it := range calls[1] {
+		if strings.Contains(it.Display, "missing") || strings.Contains(it.Display, "?") || strings.Contains(it.Display, slugName) || strings.Contains(it.Display, gone) {
+			t.Fatalf("TO picker offers a dead end: %q", it.Display)
+		}
+	}
+	if len(calls[1]) != 1 || !strings.Contains(calls[1][0].Display, other) {
+		t.Fatalf("TO items = %+v", calls[1])
+	}
+	// FROM picker still shows the markers.
+	var sawQ, sawMissing bool
+	for _, it := range calls[0] {
+		sawQ = sawQ || strings.HasSuffix(it.Display, "?")
+		sawMissing = sawMissing || strings.HasSuffix(it.Display, "missing")
+	}
+	if !sawQ || !sawMissing {
+		t.Fatalf("FROM markers hidden: %+v", calls[0])
+	}
+}
+
+type pickerFunc func([]picker.Item, picker.Options) ([]int, error)
+
+func (f pickerFunc) Pick(items []picker.Item, o picker.Options) ([]int, error) { return f(items, o) }
+
+func TestMoveFromPickedMissingProjectPlansWithNoMv(t *testing.T) {
+	w, other := newPickWorld(t)
+	if err := os.RemoveAll(other); err != nil {
+		t.Fatal(err)
+	}
+	w.stdin = filepath.Join(w.base, "work", "newhome") + "\n"
+	fake := &picker.Fake{Select: []int{projectIndex(t, w, filepath.Base(w.f.ProjectDir(other)), false)}}
+	code, out, errs := w.runWith(fake, true, "--no-mv")
+	if code != 0 || !strings.Contains(out, "Plan: move Claude state from "+other) {
+		t.Fatalf("code=%d out=%s err=%s", code, out, errs)
+	}
+}
+
+func TestMoveToPickerExcludesNormalizedRelativeFrom(t *testing.T) {
+	w, other := newPickWorld(t)
+	t.Chdir(filepath.Dir(w.from))
+	sp := &scripted3{selects: [][]int{{0}}}
+	var items []picker.Item
+	rec := pickerFunc(func(it []picker.Item, o picker.Options) ([]int, error) {
+		items = it
+		return sp.Pick(it, o)
+	})
+	code, _, errs := w.runWithPicker(rec, true, "./"+filepath.Base(w.from), "--session", "s1")
+	if code != 0 || len(items) != 1 || !strings.Contains(items[0].Display, other) {
+		t.Fatalf("code=%d err=%s items=%+v", code, errs, items)
+	}
 }

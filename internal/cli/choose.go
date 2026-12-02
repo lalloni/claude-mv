@@ -14,7 +14,6 @@ import (
 	"claude-mv/internal/backup"
 	"claude-mv/internal/claudestate"
 	"claude-mv/internal/picker"
-	"claude-mv/internal/slug"
 )
 
 // previewSessions is how many session titles a project preview lists.
@@ -22,11 +21,15 @@ const previewSessions = 10
 
 // chooseProject lets the user pick a Claude project with the picker. label
 // (e.g. FROM) prefixes the prompt and the echo line; the project whose Path
-// equals exclude is left out. picker.ErrAborted is returned unchanged.
-func chooseProject(env Env, l claudestate.Layout, stderr io.Writer, label, exclude string) (string, error) {
+// equals exclude is left out; with existingOnly, projects whose path is
+// unknown or no longer exists are left out too (dead ends for a destination).
+// The whole project is returned so callers can use its slug Dir.
+// picker.ErrAborted is returned unchanged.
+func chooseProject(env Env, l claudestate.Layout, stderr io.Writer, label, exclude string, existingOnly bool) (claudestate.ProjectInfo, error) {
+	none := claudestate.ProjectInfo{}
 	projects, err := claudestate.ListProjects(l)
 	if err != nil {
-		return "", err
+		return none, err
 	}
 	now := env.now()
 	var items []picker.Item
@@ -35,13 +38,16 @@ func chooseProject(env Env, l claudestate.Layout, stderr io.Writer, label, exclu
 		if exclude != "" && p.Path == exclude {
 			continue
 		}
+		if existingOnly && (!p.PathKnown || !p.Exists) {
+			continue
+		}
 		chosen = append(chosen, p)
 		// Value is the slug dir that the lazy preview helper decodes; the
 		// caller gets p.Path from chosen.
 		items = append(items, picker.Item{Value: p.Dir, Display: projectDisplay(p, now)})
 	}
 	if len(items) == 0 {
-		return "", fmt.Errorf("no Claude projects found under %s", l.ProjectsDir())
+		return none, fmt.Errorf("no Claude projects found under %s", l.ProjectsDir())
 	}
 	opts := picker.Options{Prompt: label + "> "}
 	if exe, err := os.Executable(); err == nil {
@@ -49,20 +55,17 @@ func chooseProject(env Env, l claudestate.Layout, stderr io.Writer, label, exclu
 	}
 	sel, err := env.picker().Pick(items, opts)
 	if errors.Is(err, picker.ErrNoItems) {
-		return "", fmt.Errorf("no Claude projects found under %s", l.ProjectsDir())
+		return none, fmt.Errorf("no Claude projects found under %s", l.ProjectsDir())
 	}
 	if err != nil {
-		return "", err
+		return none, err
 	}
 	if len(sel) != 1 || sel[0] < 0 || sel[0] >= len(items) {
-		return "", fmt.Errorf("picker returned an invalid selection %v", sel)
+		return none, fmt.Errorf("picker returned an invalid selection %v", sel)
 	}
 	p := chosen[sel[0]]
-	if !p.PathKnown {
-		fmt.Fprintf(stderr, "note: path not recoverable for this project; using slug %s\n", p.Slug)
-	}
 	fmt.Fprintf(stderr, "%s: %s\n", label, p.Path)
-	return p.Path, nil
+	return p, nil
 }
 
 func projectDisplay(p claudestate.ProjectInfo, now time.Time) string {
@@ -173,21 +176,18 @@ const (
 	sessionPromptRunes = 600
 )
 
-// pickSessions lets the user multi-select sessions of FROM and returns their
-// ids in list order. An empty selection is picker.ErrAborted.
-func pickSessions(env Env, l claudestate.Layout, stderr io.Writer, from string) ([]string, error) {
-	abs, err := slug.Normalize(from)
-	if err != nil {
-		return nil, err
-	}
-	ss, err := claudestate.ListSessionsLight(filepath.Join(l.ProjectsDir(), slug.Slug(abs)))
+// pickSessions lets the user multi-select sessions of the project stored in
+// slug directory dir (label names it in messages) and returns their ids in
+// list order. An empty selection is picker.ErrAborted.
+func pickSessions(env Env, stderr io.Writer, dir, label string) ([]string, error) {
+	ss, err := claudestate.ListSessionsLight(dir)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("no Claude project for %s", abs)
+		return nil, fmt.Errorf("no Claude project for %s", label)
 	}
 	if err != nil {
 		return nil, err
 	}
-	noSessions := fmt.Errorf("no sessions found in %s", abs)
+	noSessions := fmt.Errorf("no sessions found in %s", label)
 	if len(ss) == 0 {
 		return nil, noSessions
 	}

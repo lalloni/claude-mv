@@ -79,9 +79,9 @@ func TestChooseProjectBuildsItemsAndReturnsPath(t *testing.T) {
 
 	fake := &picker.Fake{Select: []int{0}}
 	var stderr bytes.Buffer
-	got, err := chooseProject(Env{Picker: fake}, f.Layout, &stderr, "FROM", older)
-	if err != nil || got != newer {
-		t.Fatalf("got %q, %v; want %q", got, err, newer)
+	gp, err := chooseProject(Env{Picker: fake}, f.Layout, &stderr, "FROM", older, false)
+	if got := gp.Path; err != nil || got != newer || gp.Dir != f.ProjectDir(newer) {
+		t.Fatalf("got %+v, %v; want %q", gp, err, newer)
 	}
 	if want := "FROM: " + newer + "\n"; stderr.String() != want {
 		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
@@ -171,7 +171,7 @@ func TestPreviewHelperPrintsNewestTitlesAndRefusesOutsideProjects(t *testing.T) 
 	}
 }
 
-func TestChooseProjectUnrecoverablePathNotesSlug(t *testing.T) {
+func TestChooseProjectReturnsSlugDirForUnrecoverablePath(t *testing.T) {
 	f := testfixture.New(t)
 	bad := filepath.Join(f.Layout.ProjectsDir(), "-bad-slug")
 	if err := os.MkdirAll(bad, 0o755); err != nil {
@@ -180,20 +180,42 @@ func TestChooseProjectUnrecoverablePathNotesSlug(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bad, "x.jsonl"), []byte("{}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	var stderr bytes.Buffer
-	got, err := chooseProject(Env{Picker: &picker.Fake{Select: []int{0}}}, f.Layout, &stderr, "FROM", "")
-	if err != nil || got != "-bad-slug" {
-		t.Fatalf("got %q, %v", got, err)
+	got, err := chooseProject(Env{Picker: &picker.Fake{Select: []int{0}}}, f.Layout, &bytes.Buffer{}, "FROM", "", false)
+	if err != nil || got.PathKnown || got.Slug != "-bad-slug" || got.Dir != bad {
+		t.Fatalf("got %+v, %v", got, err)
 	}
-	if !strings.Contains(stderr.String(), "note: path not recoverable for this project; using slug -bad-slug\n") {
-		t.Fatalf("stderr = %q", stderr.String())
+}
+
+func TestChooseProjectExistingOnlyDropsUnknownAndMissing(t *testing.T) {
+	f, newer, _, _ := chooseFixture(t) // newer, older exist; gone is missing
+	bad := filepath.Join(f.Layout.ProjectsDir(), "-bad-slug")
+	if err := os.MkdirAll(bad, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bad, "x.jsonl"), []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fake := &picker.Fake{Select: []int{0}}
+	if _, err := chooseProject(Env{Picker: fake}, f.Layout, &bytes.Buffer{}, "TO", "", true); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.Calls[0].Items) != 2 {
+		t.Fatalf("items = %+v", fake.Calls[0].Items)
+	}
+	for _, it := range fake.Calls[0].Items {
+		if strings.Contains(it.Display, "missing") || strings.Contains(it.Display, "?") {
+			t.Fatalf("dead end offered: %q", it.Display)
+		}
+	}
+	if !strings.Contains(fake.Calls[0].Items[0].Display, newer) {
+		t.Fatalf("first = %q", fake.Calls[0].Items[0].Display)
 	}
 }
 
 func TestChooseProjectAbortedPropagates(t *testing.T) {
 	f, _, _, _ := chooseFixture(t)
 	var stderr bytes.Buffer
-	_, err := chooseProject(Env{Picker: &picker.Fake{Err: picker.ErrAborted}}, f.Layout, &stderr, "FROM", "")
+	_, err := chooseProject(Env{Picker: &picker.Fake{Err: picker.ErrAborted}}, f.Layout, &stderr, "FROM", "", false)
 	if err != picker.ErrAborted {
 		t.Fatalf("err = %v, want ErrAborted unchanged", err)
 	}
@@ -205,7 +227,7 @@ func TestChooseProjectAbortedPropagates(t *testing.T) {
 func TestChooseProjectNoProjectsIsError(t *testing.T) {
 	f := testfixture.New(t)
 	fake := &picker.Fake{Select: []int{0}}
-	_, err := chooseProject(Env{Picker: fake}, f.Layout, &bytes.Buffer{}, "FROM", "")
+	_, err := chooseProject(Env{Picker: fake}, f.Layout, &bytes.Buffer{}, "FROM", "", false)
 	if err == nil || errors.Is(err, picker.ErrAborted) || !strings.Contains(err.Error(), "no Claude projects found under "+f.Layout.ProjectsDir()) {
 		t.Fatalf("err = %v", err)
 	}
@@ -213,7 +235,7 @@ func TestChooseProjectNoProjectsIsError(t *testing.T) {
 	f2 := testfixture.New(t)
 	only := filepath.Join(f2.Root, "only")
 	f2.AddProject(only, "s1")
-	_, err = chooseProject(Env{Picker: fake}, f2.Layout, &bytes.Buffer{}, "FROM", only)
+	_, err = chooseProject(Env{Picker: fake}, f2.Layout, &bytes.Buffer{}, "FROM", only, false)
 	if err == nil || !strings.Contains(err.Error(), "no Claude projects found under "+f2.Layout.ProjectsDir()) {
 		t.Fatalf("exclude-only err = %v", err)
 	}

@@ -211,18 +211,32 @@ func runMove(args []string, in *bufio.Reader, stdout, stderr io.Writer, env Env)
 	}
 
 	// FROM is chosen first, then sessions, then TO (which depends on the mode).
-	from := ""
+	from, fromDir := "", ""
 	if len(pos) > 0 {
 		from = pos[0]
 	} else {
-		if from, err = chooseProject(env, layout, stderr, "FROM", ""); err != nil {
+		fp, err := chooseProject(env, layout, stderr, "FROM", "", false)
+		if err != nil {
 			return pickerFailed(stderr, err)
 		}
+		if !fp.PathKnown {
+			fmt.Fprintln(stderr, unknownPathMsg("FROM", fp))
+			return 1
+		}
+		from, fromDir = fp.Path, fp.Dir
 	}
 
 	ids := append([]string(nil), sessions...)
 	if pick {
-		picked, err := pickSessions(env, layout, stderr, from)
+		abs, err := slug.Normalize(from)
+		if err != nil {
+			fmt.Fprintf(stderr, "claude-mv: %v\n", err)
+			return 1
+		}
+		if fromDir == "" {
+			fromDir = filepath.Join(layout.ProjectsDir(), slug.Slug(abs))
+		}
+		picked, err := pickSessions(env, stderr, fromDir, abs)
 		if err != nil {
 			return pickerFailed(stderr, err)
 		}
@@ -234,9 +248,21 @@ func runMove(args []string, in *bufio.Reader, stdout, stderr io.Writer, env Env)
 	case len(pos) == 2:
 		to = pos[1]
 	case len(ids) > 0 || grep != "" || pick:
-		if to, err = chooseProject(env, layout, stderr, "TO", from); err != nil {
+		// Session mode needs an existing destination folder, so unknown and
+		// missing projects are not offered.
+		exclude := from
+		if abs, nerr := slug.Normalize(from); nerr == nil {
+			exclude = abs
+		}
+		tp, err := chooseProject(env, layout, stderr, "TO", exclude, true)
+		if err != nil {
 			return pickerFailed(stderr, err)
 		}
+		if !tp.PathKnown {
+			fmt.Fprintln(stderr, unknownPathMsg("TO", tp))
+			return 1
+		}
+		to = tp.Path
 	default:
 		if to, err = promptLine(in, stderr, env.Home, "Move "+from+" to: "); err != nil {
 			return pickerFailed(stderr, err)
@@ -351,14 +377,26 @@ func failApply(stdout, stderr io.Writer, asJSON bool, err error, res *apply.Resu
 	return 1
 }
 
+// unknownPathMsg is the refusal for a project whose directory path could not
+// be recovered from its sessions (its Path is only the slug).
+func unknownPathMsg(label string, p claudestate.ProjectInfo) string {
+	return fmt.Sprintf("claude-mv: path unknown for project %s; pass %s explicitly", p.Slug, label)
+}
+
 func listFor(from string, l claudestate.Layout) ([]claudestate.SessionInfo, error) {
 	abs, err := slug.Normalize(from)
 	if err != nil {
 		return nil, err
 	}
-	ss, err := claudestate.ListSessions(filepath.Join(l.ProjectsDir(), slug.Slug(abs)))
+	return listDir(filepath.Join(l.ProjectsDir(), slug.Slug(abs)), abs)
+}
+
+// listDir lists the sessions stored in slug directory dir; label names the
+// project in the error message.
+func listDir(dir, label string) ([]claudestate.SessionInfo, error) {
+	ss, err := claudestate.ListSessions(dir)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("no Claude project for %s", abs)
+		return nil, fmt.Errorf("no Claude project for %s", label)
 	}
 	return ss, err
 }
@@ -380,13 +418,18 @@ func runListSessions(args []string, stdout, stderr io.Writer, env Env) int {
 		fmt.Fprintf(stderr, "claude-mv: %v\n", err)
 		return 2
 	}
-	var from string
+	var ss []claudestate.SessionInfo
 	if len(pos) == 1 {
-		from = pos[0]
-	} else if from, err = chooseProject(env, l, stderr, "FROM", ""); err != nil {
-		return pickerFailed(stderr, err)
+		ss, err = listFor(pos[0], l)
+	} else {
+		var p claudestate.ProjectInfo
+		if p, err = chooseProject(env, l, stderr, "FROM", "", false); err != nil {
+			return pickerFailed(stderr, err)
+		}
+		// The picked project's slug dir works for unknown-path and merged
+		// projects, which cannot be re-derived from a path.
+		ss, err = listDir(p.Dir, p.Path)
 	}
-	ss, err := listFor(from, l)
 	if err != nil {
 		fmt.Fprintf(stderr, "claude-mv: %v\n", err)
 		return 1
