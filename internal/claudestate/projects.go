@@ -25,7 +25,9 @@ type SlugDir struct {
 // Name matching is only a prefilter: a candidate is kept only when the first
 // cwd recorded in its .jsonl files is from or within from, so siblings such
 // as /a/foo-bar are excluded. An exact-slug dir with no cwd (empty) is kept
-// with OriginalCwd "". Results are sorted by slug.
+// with OriginalCwd "". Results are sorted by slug. The first cwd is searched
+// only within the first 1 MB of each file; a cwd recorded beyond that is not
+// seen.
 func FindAffected(l Layout, from string) ([]SlugDir, error) {
 	entries, err := os.ReadDir(l.ProjectsDir())
 	if errors.Is(err, fs.ErrNotExist) {
@@ -84,7 +86,8 @@ func scanSlugDir(dir string) (cwd string, sessions int, err error) {
 // firstCwdIn returns the first cwd recorded in dir's top-level .jsonl files,
 // taken in directory name order, reading at most cwdScanLimit bytes of each
 // file. It is the single rule that both FindAffected and ListProjects use to
-// decide which path owns a slug dir.
+// decide which path owns a slug dir. A cwd that first appears after the first
+// 1 MB of a file is not seen.
 func firstCwdIn(dir string, entries []fs.DirEntry) (string, error) {
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".jsonl") {
@@ -134,7 +137,8 @@ func dirBytes(dir string) (int64, error) {
 
 // FirstCwd returns the first cwd recorded in dir's top-level .jsonl files,
 // which is how FindAffected identifies the real path owning a slug dir. It
-// returns "" when no session records a cwd.
+// returns "" when no session records a cwd. Only the first 1 MB of each file
+// is searched; a cwd beyond that is not seen.
 func FirstCwd(dir string) (string, error) {
 	cwd, _, err := scanSlugDir(dir)
 	return cwd, err

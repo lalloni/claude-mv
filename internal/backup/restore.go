@@ -177,7 +177,7 @@ func restoreWith(l claudestate.Layout, id string, o RestoreOptions) (*RestoreRep
 		case toExists:
 			renameBack = true
 		case !from:
-			return rep, fmt.Errorf("neither %s nor %s (nor %s) exists", mv.From, mv.To, mv.CaseTempPath())
+			return rep, fmt.Errorf("neither %s nor %s (nor %s) exists; if a later move superseded this backup, restore the newer backup first", mv.From, mv.To, mv.CaseTempPath())
 		}
 	}
 

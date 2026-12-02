@@ -602,3 +602,24 @@ func TestEmptyHomeNeedsExplicitPaths(t *testing.T) {
 		t.Fatalf("install-skill: code=%d err=%s", code, errs)
 	}
 }
+
+func TestRestoreOlderChainedBackupExplainsCauseAndHint(t *testing.T) {
+	w := newWorld(t)
+	third := filepath.Join(w.base, "work", "third")
+	if code, _, e := w.run(w.from, w.to, "--apply", "--yes"); code != 0 {
+		t.Fatal(e)
+	}
+	w.now = w.now.Add(time.Minute)
+	if code, _, e := w.run(w.to, third, "--apply", "--yes"); code != 0 {
+		t.Fatal(e)
+	}
+	ms, err := backup.List(w.f.Layout)
+	if err != nil || len(ms) != 2 {
+		t.Fatalf("backups=%v err=%v", ms, err)
+	}
+	code, _, errs := w.run("restore", ms[1].ID, "--force")
+	if code != 1 || !strings.Contains(errs, "neither "+w.from+" nor "+w.to) ||
+		!strings.Contains(errs, "if a later move superseded this backup, restore the newer backup first") {
+		t.Fatalf("code=%d err=%s", code, errs)
+	}
+}
