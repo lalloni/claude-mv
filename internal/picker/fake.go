@@ -16,6 +16,9 @@ type Fake struct {
 
 // Pick implements Picker.
 func (f *Fake) Pick(items []Item, opts Options) ([]int, error) {
+	if len(items) == 0 {
+		return nil, ErrNoItems
+	}
 	f.Calls = append(f.Calls, FakeCall{Items: items, Opts: opts})
 	if f.Err != nil {
 		return nil, f.Err

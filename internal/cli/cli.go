@@ -18,6 +18,7 @@ import (
 	"claude-mv/internal/backup"
 	"claude-mv/internal/claudestate"
 	"claude-mv/internal/guard"
+	"claude-mv/internal/picker"
 	"claude-mv/internal/plan"
 	"claude-mv/internal/skill"
 	"claude-mv/internal/slug"
@@ -26,8 +27,12 @@ import (
 // Env carries process-level dependencies so Run is testable. CheckProc, Proc
 // and Now default to the real implementations when nil.
 type Env struct {
-	Home      string
-	IsTTY     func() bool
+	Home  string
+	IsTTY func() bool
+	// StderrTTY reports whether stderr is a terminal (the picker draws there).
+	StderrTTY func() bool
+	// Picker is the interactive chooser; nil means picker.NewFzf().
+	Picker    picker.Picker
 	Version   string
 	CheckProc func() error
 	Proc      guard.Proc
@@ -52,6 +57,19 @@ func (e Env) signals() (<-chan os.Signal, func()) {
 }
 
 func (e Env) tty() bool { return e.IsTTY != nil && e.IsTTY() }
+
+// interactive reports whether pickers may be shown: stdin and stderr are
+// both terminals and the output is not JSON.
+func (e Env) interactive(jsonOut bool) bool {
+	return !jsonOut && e.tty() && e.StderrTTY != nil && e.StderrTTY()
+}
+
+func (e Env) picker() picker.Picker {
+	if e.Picker != nil {
+		return e.Picker
+	}
+	return picker.NewFzf()
+}
 
 func (e Env) proc() guard.Proc {
 	if e.Proc != nil {

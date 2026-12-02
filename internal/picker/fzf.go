@@ -1,11 +1,11 @@
 package picker
 
 import (
-	"errors"
 	"fmt"
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	fzf "github.com/junegunn/fzf/src"
 )
@@ -31,7 +31,7 @@ func NewFzf() Picker { return fzfPicker{} }
 
 func (fzfPicker) Pick(items []Item, opts Options) ([]int, error) {
 	if len(items) == 0 {
-		return nil, errors.New("picker: nothing to pick from")
+		return nil, ErrNoItems
 	}
 	fo, err := fzf.ParseOptions(false, fzfArgs(items, opts)) // false: ignore $FZF_DEFAULT_OPTS(_FILE)
 	if err != nil {
@@ -118,13 +118,47 @@ func encodeLine(i int, it Item) string {
 	return strconv.Itoa(i) + "\t" + oneLine(it.Display) + "\t" + oneLine(it.Search) + "\t" + encodePreview(it.Preview)
 }
 
+// Preview text comes from untrusted transcripts: it is capped so one huge
+// item cannot bloat the process or the fzf command line handling.
+const (
+	maxPreviewBytes = 16 << 10
+	maxPreviewLines = 200
+	truncatedMarker = "…(truncated)"
+)
+
+// truncatePreview cuts s to maxPreviewLines lines and maxPreviewBytes bytes,
+// on a rune boundary, and appends a marker when it cut anything.
+func truncatePreview(s string) string {
+	cut := false
+	if n := strings.Count(s, "\n"); n >= maxPreviewLines {
+		idx := 0
+		for k := 0; k < maxPreviewLines; k++ {
+			idx += strings.IndexByte(s[idx:], '\n') + 1
+		}
+		if idx < len(s) {
+			s, cut = s[:idx-1], true
+		}
+	}
+	if len(s) > maxPreviewBytes {
+		i := maxPreviewBytes
+		for i > 0 && !utf8.RuneStart(s[i]) {
+			i--
+		}
+		s, cut = s[:i], true
+	}
+	if cut {
+		s += "\n" + truncatedMarker
+	}
+	return s
+}
+
 // oneLine keeps a field on one line and free of the field delimiter.
 func oneLine(s string) string {
-	return strings.NewReplacer("\t", " ", "\r", " ", "\n", " ").Replace(s)
+	return strings.NewReplacer("\x00", "", "\t", " ", "\r", " ", "\n", " ").Replace(s)
 }
 
 // encodePreview escapes s for printf %b: every backslash is doubled, so the
 // only escapes left are the newlines and tabs written here.
 func encodePreview(s string) string {
-	return strings.NewReplacer("\\", "\\\\", "\n", "\\n", "\t", "\\t", "\r", "").Replace(s)
+	return strings.NewReplacer("\x00", "", "\\", "\\\\", "\n", "\\n", "\t", "\\t", "\r", "").Replace(truncatePreview(s))
 }

@@ -99,6 +99,7 @@ type ptyRun struct {
 type runCfg struct {
 	stdinPipe bool
 	args      []string
+	items     []Item // default spikeItems
 }
 
 // startSpike starts the spike under a fresh pty. It skips the test only when
@@ -106,7 +107,11 @@ type runCfg struct {
 func startSpike(t *testing.T, cfg runCfg) *ptyRun {
 	t.Helper()
 	bin := buildSpike(t)
-	data, err := json.Marshal(spikeItems)
+	items := cfg.items
+	if items == nil {
+		items = spikeItems
+	}
+	data, err := json.Marshal(items)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -399,4 +404,28 @@ func TestFzfTwoPicksInOneProcess(t *testing.T) {
 		t.Fatalf("stdout = %q, want %q", got, "[0]\n[2]\n")
 	}
 	r.assertCookedTerminal()
+}
+
+func TestFzfPreviewShowsShellMetacharactersLiterally(t *testing.T) {
+	// The preview command runs in this test's working directory, so a
+	// relative, short name keeps the wrapped preview readable.
+	const mark = "MARK-picker-test"
+	_ = os.Remove(mark)
+	t.Cleanup(func() { _ = os.Remove(mark) })
+	hostile := "$(touch " + mark + ")\n`touch " + mark + "`\n; touch " + mark + "\n\"x\" 'y' \\n"
+	r := startSpike(t, runCfg{items: []Item{{Value: "/h", Display: "hostile", Preview: "BEGIN\n" + hostile + "\nEND"}}})
+	off := r.waitScreen(0, `spike>`)
+	r.waitScreen(off, `1/1`)
+	r.waitScreen(0, `END`)
+	screen := r.screen.String()
+	for _, want := range []string{"$(touch " + mark + ")", "`touch " + mark + "`", `"x" 'y'`} {
+		if !strings.Contains(screen, want) {
+			t.Fatalf("preview did not show %q literally\nscreen: %q", want, screen)
+		}
+	}
+	r.typeKeys("\x1b")
+	r.assertExitOK(r.wait())
+	if _, err := os.Stat(mark); err == nil {
+		t.Fatal("MARK file exists: preview text was executed by a shell")
+	}
 }

@@ -19,6 +19,10 @@ func main() {
 			fi, err := os.Stdin.Stat()
 			return err == nil && fi.Mode()&os.ModeCharDevice != 0
 		},
+		StderrTTY: func() bool {
+			fi, err := os.Stderr.Stat()
+			return err == nil && fi.Mode()&os.ModeCharDevice != 0
+		},
 		Version: version,
 	}
 	os.Exit(cli.Run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr, env))

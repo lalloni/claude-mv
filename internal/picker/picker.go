@@ -24,9 +24,12 @@ type Options struct {
 // or accepted with nothing matching.
 var ErrAborted = errors.New("aborted")
 
+// ErrNoItems reports that Pick was called with no items.
+var ErrNoItems = errors.New("nothing to pick")
+
 // Picker shows items and returns the indexes into items the user selected:
 // exactly one for a single-select, one or more for Multi. A cancel returns
-// nil, ErrAborted.
+// nil, ErrAborted. Empty items return nil, ErrNoItems.
 type Picker interface {
 	Pick(items []Item, opts Options) ([]int, error)
 }
