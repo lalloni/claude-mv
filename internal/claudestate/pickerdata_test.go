@@ -224,3 +224,44 @@ func TestListSessionsSetsTitle(t *testing.T) {
 		t.Fatalf("light %+v, %v", light, err)
 	}
 }
+
+func TestListProjectsPathMatchesFindAffectedOnMixedCwdDir(t *testing.T) {
+	f := testfixture.New(t)
+	dir := f.ProjectDir("/a/foo-bar")
+	// By name "a" < "b"; by mtime "b" is newer, so the two rules would differ.
+	f.WriteSession(dir, "a", "/a/foo/bar", "p")
+	f.WriteSession(dir, "b", "/a/foo-bar", "p")
+	touch(t, filepath.Join(dir, "a.jsonl"), time.Now().Add(-time.Hour))
+	touch(t, filepath.Join(dir, "b.jsonl"), time.Now())
+	ps, err := claudestate.ListProjects(f.Layout)
+	if err != nil || len(ps) != 1 {
+		t.Fatalf("got %+v, %v", ps, err)
+	}
+	affected, err := claudestate.FindAffected(f.Layout, ps[0].Path)
+	if err != nil || len(affected) != 1 || affected[0].Dir != dir {
+		t.Fatalf("FindAffected(%q) = %+v, %v", ps[0].Path, affected, err)
+	}
+}
+
+func TestListProjectsUnreadableSlugDirDoesNotAbort(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("running as root: permissions are not enforced")
+	}
+	f := testfixture.New(t)
+	f.AddProject(filepath.Join(f.Root, "ok"), "1")
+	bad := filepath.Join(f.Layout.ProjectsDir(), "-bad")
+	f.WriteFile(filepath.Join(bad, "s.jsonl"), "{}\n")
+	if err := os.Chmod(bad, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(bad, 0o755) })
+	ps, err := claudestate.ListProjects(f.Layout)
+	if err != nil || len(ps) != 2 {
+		t.Fatalf("got %+v, %v", ps, err)
+	}
+	for _, p := range ps {
+		if p.Slug == "-bad" && (p.PathKnown || p.Path != "-bad") {
+			t.Fatalf("bad entry %+v", p)
+		}
+	}
+}

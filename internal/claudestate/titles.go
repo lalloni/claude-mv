@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 )
 
@@ -26,6 +27,9 @@ const (
 // else "". A title only found before the widened window is not seen.
 func SessionTitle(path string) (string, error) {
 	f, err := os.Open(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
 	if err != nil {
 		return "", err
 	}
@@ -35,25 +39,36 @@ func SessionTitle(path string) (string, error) {
 		return "", err
 	}
 	size := st.Size()
-	for _, window := range []int64{TitleTailWindow, TitleTailWideWindow} {
-		title, err := tailTitle(f, size, window)
-		if err != nil || title != "" || size <= window {
-			return title, err
-		}
+	// Pass 1 reads the last TitleTailWindow bytes. Pass 2 (only when pass 1
+	// found nothing and the file is larger) reads the region just before it,
+	// up to TitleTailWideWindow from the end, so total reads never exceed
+	// TitleTailWideWindow. A line straddling the boundary of a window is not
+	// seen (the partial first line of each region is dropped).
+	title, err := tailTitle(f, size-TitleTailWindow, size, size)
+	if err != nil || title != "" || size <= TitleTailWindow {
+		return title, err
 	}
-	return "", nil
+	return tailTitle(f, size-TitleTailWideWindow, size-TitleTailWindow, size)
 }
 
-func tailTitle(f *os.File, size, window int64) (string, error) {
-	off := size - window
-	if off < 0 {
-		off = 0
+// tailTitle reads the byte region [start, end) of f and returns its title.
+func tailTitle(f *os.File, start, end, size int64) (string, error) {
+	if start < 0 {
+		start = 0
 	}
-	buf := make([]byte, size-off)
-	if _, err := f.ReadAt(buf, off); err != nil && !errors.Is(err, io.EOF) {
+	if end > size {
+		end = size
+	}
+	if end <= start {
+		return "", nil
+	}
+	buf := make([]byte, end-start)
+	n, err := io.ReadFull(countingReader{io.NewSectionReader(f, start, end-start)}, buf)
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
 		return "", err
 	}
-	if off > 0 { // drop the partial first line
+	buf = buf[:n]
+	if start > 0 { // drop the partial first line
 		i := bytes.IndexByte(buf, '\n')
 		if i < 0 {
 			return "", nil

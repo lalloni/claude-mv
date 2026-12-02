@@ -62,21 +62,36 @@ func FindAffected(l Layout, from string) ([]SlugDir, error) {
 	return out, nil
 }
 
-// scanSlugDir counts top-level .jsonl files and finds the first cwd in them.
+// scanSlugDir counts top-level .jsonl files and finds the first cwd in them
+// (directory name order, see firstCwdIn).
 func scanSlugDir(dir string) (cwd string, sessions int, err error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return "", 0, err
 	}
 	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".jsonl") {
+			sessions++
+		}
+	}
+	cwd, err = firstCwdIn(dir, entries)
+	if err != nil {
+		return "", 0, err
+	}
+	return cwd, sessions, nil
+}
+
+// firstCwdIn returns the first cwd recorded in dir's top-level .jsonl files,
+// taken in directory name order, reading at most cwdScanLimit bytes of each
+// file. It is the single rule that both FindAffected and ListProjects use to
+// decide which path owns a slug dir.
+func firstCwdIn(dir string, entries []fs.DirEntry) (string, error) {
+	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".jsonl") {
 			continue
 		}
-		sessions++
-		if cwd != "" {
-			continue
-		}
-		if err := eachLine(filepath.Join(dir, e.Name()), func(line []byte) bool {
+		var cwd string
+		err := eachLineLimited(filepath.Join(dir, e.Name()), cwdScanLimit, func(line []byte) bool {
 			var v struct {
 				Cwd string `json:"cwd"`
 			}
@@ -85,11 +100,18 @@ func scanSlugDir(dir string) (cwd string, sessions int, err error) {
 				return false
 			}
 			return true
-		}); err != nil {
-			return "", 0, err
+		})
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if cwd != "" {
+			return cwd, nil
 		}
 	}
-	return cwd, sessions, nil
+	return "", nil
 }
 
 func dirBytes(dir string) (int64, error) {

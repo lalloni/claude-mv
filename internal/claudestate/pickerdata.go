@@ -17,8 +17,6 @@ const (
 	HeadReadLimit = 256 << 10
 	// cwdScanLimit bounds the bytes read from one file when looking for cwd.
 	cwdScanLimit = 1 << 20
-	// cwdScanFiles bounds how many session files of one slug are tried.
-	cwdScanFiles = 5
 )
 
 // ProjectInfo is one project (a real path) with its Claude session data.
@@ -52,13 +50,21 @@ func ListProjects(l Layout) ([]ProjectInfo, error) {
 			continue
 		}
 		dir := filepath.Join(l.ProjectsDir(), e.Name())
+		// An unreadable slug dir is listed with an unknown path; one that
+		// vanished mid-listing is skipped.
 		cwd, err := firstCwdBounded(dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
 		if err != nil {
-			return nil, err
+			cwd = ""
 		}
 		sessions, last, err := dirActivity(dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
 		if err != nil {
-			return nil, err
+			sessions, last = 0, time.Time{}
 		}
 		p := ProjectInfo{Slug: e.Name(), Dir: dir, Path: cwd, PathKnown: cwd != "", Sessions: sessions, LastActive: last}
 		if cwd == "" {
@@ -138,39 +144,13 @@ func dirActivity(dir string) (sessions int, last time.Time, err error) {
 	return len(files), last, nil
 }
 
-// firstCwdBounded finds a cwd in the heads of the newest few session files,
-// reading at most cwdScanLimit bytes of each and stopping at the first cwd.
+// firstCwdBounded is the cwd rule shared with FindAffected (see firstCwdIn).
 func firstCwdBounded(dir string) (string, error) {
-	files, err := sessionFiles(dir)
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return "", err
 	}
-	if len(files) > cwdScanFiles {
-		files = files[:cwdScanFiles]
-	}
-	for _, sf := range files {
-		var cwd string
-		err := eachLineLimited(filepath.Join(dir, sf.name), cwdScanLimit, func(line []byte) bool {
-			var v struct {
-				Cwd string `json:"cwd"`
-			}
-			if json.Unmarshal(line, &v) == nil && v.Cwd != "" {
-				cwd = v.Cwd
-				return false
-			}
-			return true
-		})
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return "", err
-		}
-		if cwd != "" {
-			return cwd, nil
-		}
-	}
-	return "", nil
+	return firstCwdIn(dir, entries)
 }
 
 // LightSession is a cheap session summary: no message count, the first
@@ -196,12 +176,15 @@ func ListSessionsLight(slugDir string) ([]LightSession, error) {
 			continue
 		}
 		info, err := e.Info()
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
 		path := filepath.Join(slugDir, e.Name())
 		s := LightSession{ID: strings.TrimSuffix(e.Name(), ".jsonl"), File: path, Size: info.Size(), ModTime: info.ModTime()}
-		if err := eachLineLimited(path, HeadReadLimit, func(line []byte) bool {
+		err = eachLineLimited(path, HeadReadLimit, func(line []byte) bool {
 			var v struct {
 				Type    string `json:"type"`
 				Message struct {
@@ -212,7 +195,11 @@ func ListSessionsLight(slugDir string) ([]LightSession, error) {
 				s.FirstPrompt = promptText(v.Message.Content)
 			}
 			return s.FirstPrompt == ""
-		}); err != nil {
+		})
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
 			return nil, err
 		}
 		if s.Title, err = SessionTitle(path); err != nil {

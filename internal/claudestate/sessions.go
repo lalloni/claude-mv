@@ -39,6 +39,9 @@ func ListSessions(slugDir string) ([]SessionInfo, error) {
 			continue
 		}
 		info, err := e.Info()
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -49,7 +52,9 @@ func ListSessions(slugDir string) ([]SessionInfo, error) {
 			Size:    info.Size(),
 			ModTime: info.ModTime(),
 		}
-		if err := summarize(path, &s); err != nil {
+		if err := summarize(path, &s); errors.Is(err, fs.ErrNotExist) {
+			continue
+		} else if err != nil {
 			return nil, err
 		}
 		if s.Title, err = SessionTitle(path); err != nil {
