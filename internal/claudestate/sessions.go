@@ -24,6 +24,7 @@ type SessionInfo struct {
 	ModTime     time.Time
 	Messages    int // lines of type user or assistant
 	FirstPrompt string
+	Title       string // /rename name, else AI title, else "" (see SessionTitle)
 }
 
 // ListSessions lists top-level .jsonl files in slugDir, newest first.
@@ -49,6 +50,9 @@ func ListSessions(slugDir string) ([]SessionInfo, error) {
 			ModTime: info.ModTime(),
 		}
 		if err := summarize(path, &s); err != nil {
+			return nil, err
+		}
+		if s.Title, err = SessionTitle(path); err != nil {
 			return nil, err
 		}
 		out = append(out, s)
