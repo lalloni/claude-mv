@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"claude-mv/internal/backup"
 	"claude-mv/internal/picker"
 )
 
@@ -355,7 +356,11 @@ func twoBackups(t *testing.T, w *world) (oldID, newID string) {
 	if code, _, e := w.run(w.from, w.to, "--apply", "--yes"); code != 0 {
 		t.Fatal(e)
 	}
-	return "20261130T180000Z", "20261130T180100Z"
+	ms, err := backup.List(w.f.Layout)
+	if err != nil || len(ms) != 2 {
+		t.Fatalf("backups=%v err=%v", ms, err)
+	}
+	return ms[1].ID, ms[0].ID
 }
 
 func TestRestorePicksBackupWhenInteractive(t *testing.T) {
@@ -387,19 +392,67 @@ func TestRestorePicksBackupWhenInteractive(t *testing.T) {
 	}
 }
 
-func TestRestoreSelectsOlderBackup(t *testing.T) {
-	w := newWorld(t)
-	oldID, _ := twoBackups(t, w)
-	fake := &picker.Fake{Select: []int{1}}
-	code, _, errs := w.runWith(fake, true, "restore", "--force")
-	if !strings.Contains(errs, "BACKUP: "+oldID) {
-		t.Fatalf("code=%d err=%s", code, errs)
+// independentBackups applies two unrelated moves (from -> to, then
+// other -> other2), so restoring the older and the newer backup leave
+// different trees.
+func independentBackups(t *testing.T, w *world, other string) (oldID, newID, other2 string) {
+	t.Helper()
+	other2 = filepath.Join(w.base, "work", "other2")
+	if err := os.Remove(w.to); err != nil { // the session world pre-creates TO
+		t.Fatal(err)
+	}
+	if code, o, e := w.run(w.from, w.to, "--apply", "--yes"); code != 0 {
+		t.Fatal(o, e)
+	}
+	w.now = w.now.Add(time.Minute)
+	if code, o, e := w.run(other, other2, "--apply", "--yes"); code != 0 {
+		t.Fatal(o, e)
+	}
+	ms, err := backup.List(w.f.Layout)
+	if err != nil || len(ms) != 2 {
+		t.Fatalf("backups=%v err=%v", ms, err)
+	}
+	return ms[1].ID, ms[0].ID, other2
+}
+
+func TestRestorePickedBackupIsTheOneRestored(t *testing.T) {
+	cases := []struct {
+		name                             string
+		sel                              int
+		wantOldRestored, wantNewRestored bool
+	}{
+		{"older", 1, true, false},
+		{"newer", 0, false, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w, other := newPickWorld(t)
+			oldID, newID, other2 := independentBackups(t, w, other)
+			fake := &picker.Fake{Select: []int{tc.sel}}
+			code, _, errs := w.runWith(fake, true, "restore")
+			want := newID
+			if tc.wantOldRestored {
+				want = oldID
+			}
+			if code != 0 || !strings.Contains(errs, "BACKUP: "+want) {
+				t.Fatalf("code=%d err=%s", code, errs)
+			}
+			// older backup undoes from -> to; newer undoes other -> other2.
+			if exists(w.from) != tc.wantOldRestored || exists(w.to) == tc.wantOldRestored {
+				t.Fatalf("old apply: from=%v to=%v", exists(w.from), exists(w.to))
+			}
+			if exists(other) != tc.wantNewRestored || exists(other2) == tc.wantNewRestored {
+				t.Fatalf("new apply: other=%v other2=%v", exists(other), exists(other2))
+			}
+		})
 	}
 }
 
 func TestRestoreNoIDNonInteractiveStillLatest(t *testing.T) {
 	w := newWorld(t)
-	w.run(w.from, w.to, "--apply", "--yes")
+	if code, _, e := w.run(w.from, w.to, "--apply", "--yes"); code != 0 {
+		t.Fatal(e)
+	}
 	fake := &picker.Fake{Select: []int{0}}
 	code, _, errs := w.runWith(fake, false, "restore")
 	if code != 0 || len(fake.Calls) != 0 || !exists(w.from) || exists(w.to) {
@@ -409,7 +462,9 @@ func TestRestoreNoIDNonInteractiveStillLatest(t *testing.T) {
 
 func TestRestoreWithJSONNeverCallsPicker(t *testing.T) {
 	w := newWorld(t)
-	w.run(w.from, w.to, "--apply", "--yes")
+	if code, _, e := w.run(w.from, w.to, "--apply", "--yes"); code != 0 {
+		t.Fatal(e)
+	}
 	fake := &picker.Fake{Select: []int{0}}
 	code, _, errs := w.runWith(fake, true, "restore", "--json")
 	if code != 0 || len(fake.Calls) != 0 || !exists(w.from) {
@@ -419,7 +474,9 @@ func TestRestoreWithJSONNeverCallsPicker(t *testing.T) {
 
 func TestRestoreWithIDNeverCallsPicker(t *testing.T) {
 	w := newWorld(t)
-	w.run(w.from, w.to, "--apply", "--yes")
+	if code, _, e := w.run(w.from, w.to, "--apply", "--yes"); code != 0 {
+		t.Fatal(e)
+	}
 	fake := &picker.Fake{Select: []int{0}}
 	code, _, errs := w.runWith(fake, true, "restore", "20261130T180000Z")
 	if code != 0 || len(fake.Calls) != 0 || !exists(w.from) {
@@ -429,7 +486,9 @@ func TestRestoreWithIDNeverCallsPicker(t *testing.T) {
 
 func TestRestorePickerCancelRestoresNothing(t *testing.T) {
 	w := newWorld(t)
-	w.run(w.from, w.to, "--apply", "--yes")
+	if code, _, e := w.run(w.from, w.to, "--apply", "--yes"); code != 0 {
+		t.Fatal(e)
+	}
 	fake := &picker.Fake{Err: picker.ErrAborted}
 	code, out, errs := w.runWith(fake, true, "restore")
 	if code != 0 || out != "" || !strings.Contains(errs, "Aborted.") || len(fake.Calls) != 1 {
