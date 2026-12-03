@@ -286,7 +286,8 @@ of `{id, size, modified, messages, first_prompt, title}`; `restore --json` is
 - **Live-session guard (best-effort).** A session counts as live when
   `~/.claude/sessions/<pid>.json` names a pid that is alive with a start time
   equal to `procStart` (read with `ps`, `LC_ALL=C`), and its `cwd` is inside
-  FROM. A running Claude with no `sessions/` entry cannot be detected. If `ps`
+  FROM. The guard reads `procStart` as UTC (as Claude records it) and runs
+  `ps` with `TZ=UTC`, so the machine's timezone does not matter. A running Claude with no `sessions/` entry cannot be detected. If `ps`
   cannot run, the plan is refused (exit 2, code `invalid`). Moving the folder
   a session is currently working in is blocked (exit 3) by design: the tool
   prints the `--apply` command to run in a separate terminal after quitting

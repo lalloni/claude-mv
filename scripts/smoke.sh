@@ -9,7 +9,8 @@ BIN=$(cd "$(dirname "$BIN")" && pwd -P)/$(basename "$BIN")
 
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/claude-mv-smoke.XXXXXX")
 TMP=$(cd "$TMP" && pwd -P)
-cleanup() { rm -rf "$TMP"; }
+LIVEPID=""
+cleanup() { [ -z "$LIVEPID" ] || kill "$LIVEPID" 2>/dev/null || true; rm -rf "$TMP"; }
 trap cleanup EXIT
 
 fail() { echo "SMOKE FAIL: $*" >&2; exit 1; }
@@ -159,6 +160,20 @@ CM "$ALPHA" "$BETA" --apply --yes --json > /dev/null 2>&1 < /dev/null || fail "a
 set +e; within "$BIN" restore --claude-dir "$CDIR" --claude-json "$CJSON" < /dev/null > /dev/null 2> /dev/null; rc=$?; set -e
 [ "$rc" -eq 0 ] || fail "restore (stdin+stderr /dev/null) exited $rc, want 0"
 [ -d "$ALPHA/src" ] && [ ! -e "$BETA" ] || fail "restore (stdin+stderr /dev/null) did not restore the latest"
+
+step "live session guard recognizes a real process (non-UTC machine simulated)"
+# Claude records procStart in UTC; simulate a non-UTC host even when CI is UTC.
+sleep 60 & LIVEPID=$!
+LIVEREC="$CDIR/sessions/$LIVEPID.json"
+LIVESTART=$(TZ=UTC LC_ALL=C LANG=C ps -o lstart= -p "$LIVEPID" | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')
+[ -n "$LIVESTART" ] || fail "could not read start time of pid $LIVEPID"
+printf '{"pid":%s,"procStart":"%s","sessionId":"s1","cwd":"%s","kind":"interactive","status":"busy"}\n' \
+  "$LIVEPID" "$LIVESTART" "$ALPHA" > "$LIVEREC"
+set +e; TZ=America/Phoenix CM "$ALPHA" "$BETA" --json > "$TMP/live.json" 2> "$TMP/live.err"; rc=$?; set -e
+[ "$rc" -eq 3 ] || { cat "$TMP/live.json" "$TMP/live.err" >&2; fail "plan with a live session exited $rc, want 3"; }
+grep -q '"live_session"' "$TMP/live.json" || fail "plan lacks a live_session blocked entry"
+kill "$LIVEPID" 2>/dev/null || true; wait "$LIVEPID" 2>/dev/null || true; LIVEPID=""
+rm -f "$LIVEREC"
 
 step "install-skill --dir"
 "$BIN" install-skill --dir "$TMP/skilldir" > /dev/null || fail "install-skill failed"

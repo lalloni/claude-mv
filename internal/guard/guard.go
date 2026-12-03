@@ -14,7 +14,8 @@ import (
 	"claude-mv/internal/slug"
 )
 
-// Proc reports a process's start time (as printed by ps -o lstart=).
+// Proc reports a process's start time in UTC (as printed by ps -o lstart= run
+// with TZ=UTC), the same clock Claude uses for the recorded procStart.
 // ok is false when the pid does not exist or its start time cannot be read.
 // Callers treat !ok as "not live", so an unreadable start time fails open
 // (the session is not reported live). That is acceptable because the guard is
@@ -26,18 +27,20 @@ type Proc interface {
 type sysProc struct{}
 
 // SystemProc returns a Proc backed by `ps -o lstart= -p <pid>` run in the C
-// locale. Any failure (ps missing, ps error, no such pid, empty output)
+// locale with TZ=UTC, so the start time is UTC like the recorded procStart
+// regardless of the machine's timezone. Any failure (ps missing, ps error, no such pid, empty output)
 // yields ("", false), i.e. "not live"; see Proc for why that is acceptable.
 func SystemProc() Proc { return sysProc{} }
 
 // lstartLayout is the C-locale format of ps -o lstart= (space-padded day).
+// With TZ=UTC the printed time is UTC.
 const lstartLayout = "Mon Jan _2 15:04:05 2006"
 
 // psStart runs ps. found is false when ps ran and reported no such pid
 // (non-zero exit); err is non-nil when ps could not be run at all.
 func psStart(pid int) (start string, found bool, err error) {
 	cmd := exec.Command("ps", "-o", "lstart=", "-p", strconv.Itoa(pid))
-	cmd.Env = append(os.Environ(), "LC_ALL=C", "LANG=C")
+	cmd.Env = append(os.Environ(), "LC_ALL=C", "LANG=C", "TZ=UTC")
 	out, runErr := cmd.Output()
 	if runErr != nil {
 		var ee *exec.ExitError
@@ -81,7 +84,8 @@ func CheckAvailable() error {
 func norm(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 // isLive reports whether r's pid exists with a start time equal to ProcStart.
-// Both are local time on the same host, so a plain string compare suffices.
+// procStart is recorded in UTC and ps is run with TZ=UTC, so both sides are
+// UTC and a plain string compare suffices.
 // An unreadable start time means not live (fail open; see Proc).
 func isLive(r claudestate.RunRecord, p Proc) bool {
 	st, ok := p.StartTime(r.PID)

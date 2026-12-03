@@ -2,6 +2,7 @@ package guard_test
 
 import (
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -97,5 +98,78 @@ func TestCheckAvailableMissingPS(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	if err := guard.CheckAvailable(); err == nil {
 		t.Fatal("expected error")
+	}
+}
+
+const lstartLayout = "Mon Jan _2 15:04:05 2006"
+
+// startSleeper starts a real child process and returns its pid with a
+// Go-clock bracket [before, after] around the start.
+func startSleeper(t *testing.T) (pid int, before, after time.Time) {
+	t.Helper()
+	if _, err := exec.LookPath("ps"); err != nil {
+		t.Skip("ps is not available")
+	}
+	before = time.Now().UTC()
+	cmd := exec.Command("sleep", "30")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	after = time.Now().UTC()
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	return cmd.Process.Pid, before, after
+}
+
+func assertWithinBracket(t *testing.T, s string, before, after time.Time) {
+	t.Helper()
+	got, err := time.Parse(lstartLayout, strings.Join(strings.Fields(s), " "))
+	if err != nil {
+		t.Fatalf("%q: %v", s, err)
+	}
+	if got.Before(before.Add(-2*time.Second)) || got.After(after.Add(2*time.Second)) {
+		t.Fatalf("start %q (as UTC %v) outside [%v, %v]: not UTC", s, got, before, after)
+	}
+}
+
+func TestSystemProcReportsUTCRegardlessOfLocalTimezone(t *testing.T) {
+	pid, before, after := startSleeper(t)
+	for _, tz := range []string{"UTC", "America/Phoenix", "Asia/Kolkata", "Pacific/Auckland"} {
+		t.Run(tz, func(t *testing.T) {
+			t.Setenv("TZ", tz)
+			s, ok := guard.SystemProc().StartTime(pid)
+			if !ok {
+				t.Fatal("not found")
+			}
+			assertWithinBracket(t, s, before, after)
+		})
+	}
+}
+
+func TestLiveDetectsRealProcessWithUTCRecord(t *testing.T) {
+	pid, before, after := startSleeper(t)
+
+	// Record as Claude writes it: UTC. Ground truth comes from SystemProc only
+	// after the independent Go-clock bracket check passes.
+	t.Setenv("TZ", "UTC")
+	s, ok := guard.SystemProc().StartTime(pid)
+	if !ok {
+		t.Fatal("not found")
+	}
+	assertWithinBracket(t, s, before, after)
+	start, err := time.Parse(lstartLayout, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := claudestate.RunRecord{PID: pid, ProcStart: start.UTC().Format(lstartLayout), SessionID: "sid", Cwd: "/a/b"}
+	wrong := rec
+	wrong.ProcStart = start.Add(time.Hour).UTC().Format(lstartLayout)
+
+	t.Setenv("TZ", "America/Phoenix")
+	got := guard.Live([]claudestate.RunRecord{rec}, guard.SystemProc())
+	if len(got) != 1 || got[0].PID != pid {
+		t.Fatalf("real process with UTC record not live under non-UTC TZ: %+v", got)
+	}
+	if got := guard.Live([]claudestate.RunRecord{wrong}, guard.SystemProc()); len(got) != 0 {
+		t.Fatalf("record with shifted start must not be live: %+v", got)
 	}
 }
