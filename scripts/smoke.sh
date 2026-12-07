@@ -69,17 +69,17 @@ same_as_snap() { # what
 }
 
 step "plan (no changes)"
-set +e; CM "$ALPHA" "$BETA" > "$TMP/plan.out"; rc=$?; set -e
+set +e; CM --from-dir "$ALPHA" --to-dir "$BETA" > "$TMP/plan.out"; rc=$?; set -e
 [ "$rc" -eq 0 ] || { cat "$TMP/plan.out" >&2; fail "plan exited $rc, want 0"; }
 grep -q "Nothing changed" "$TMP/plan.out" || fail "plan output lacks 'Nothing changed'"
 same_as_snap "after plan"
-set +e; CM "$ALPHA" "$BETA" --json > "$TMP/plan.json"; rc=$?; set -e
+set +e; CM --from-dir "$ALPHA" --to-dir "$BETA" --json > "$TMP/plan.json"; rc=$?; set -e
 [ "$rc" -eq 0 ] || fail "plan --json exited $rc"
 grep -q '"mode": "dir"' "$TMP/plan.json" || fail "plan --json lacks mode dir"
 same_as_snap "after plan --json"
 
 step "apply (--apply --yes --json)"
-set +e; CM "$ALPHA" "$BETA" --apply --yes --json > "$TMP/apply.json" 2> "$TMP/apply.err"; rc=$?; set -e
+set +e; CM --from-dir "$ALPHA" --to-dir "$BETA" --apply --yes --json > "$TMP/apply.json" 2> "$TMP/apply.err"; rc=$?; set -e
 [ "$rc" -eq 0 ] || { cat "$TMP/apply.err" >&2; fail "apply exited $rc, want 0"; }
 BID=$(sed -n 's/.*"backup_id": "\([^"]*\)".*/\1/p' "$TMP/apply.json")
 [ -n "$BID" ] || fail "no backup_id in apply output"
@@ -108,7 +108,7 @@ same_as_snap "after restore"
 
 step "session mode (--session s1 into gamma)"
 sleep 1   # backup ids are per-second; two applies in one second are refused
-set +e; CM "$ALPHA" "$GAMMA" --session s1 --apply --yes --json > "$TMP/sess.json" 2> "$TMP/sess.err"; rc=$?; set -e
+set +e; CM --from-dir "$ALPHA" --to-dir "$GAMMA" --session s1 --apply --yes --json > "$TMP/sess.json" 2> "$TMP/sess.err"; rc=$?; set -e
 [ "$rc" -eq 0 ] || { cat "$TMP/sess.err" >&2; fail "session apply exited $rc"; }
 GSLUG="$CDIR/projects/$(slug "$GAMMA")"
 [ -f "$GSLUG/s1.jsonl" ] && [ -f "$GSLUG/s1/subagents/a.jsonl" ] || fail "s1 not moved into gamma"
@@ -122,7 +122,7 @@ same_as_snap "after session restore"
 
 step "restore keeps later Claude edits (history line, new .claude.json project)"
 sleep 1
-set +e; CM "$ALPHA" "$BETA" --apply --yes --json > "$TMP/apply2.json" 2> "$TMP/apply2.err"; rc=$?; set -e
+set +e; CM --from-dir "$ALPHA" --to-dir "$BETA" --apply --yes --json > "$TMP/apply2.json" 2> "$TMP/apply2.err"; rc=$?; set -e
 [ "$rc" -eq 0 ] || { cat "$TMP/apply2.err" >&2; fail "second apply exited $rc"; }
 B2=$(sed -n 's/.*"backup_id": "\([^"]*\)".*/\1/p' "$TMP/apply2.json")
 printf '{"display":"later","project":"%s","sessionId":"g2"}\n' "$GAMMA" >> "$CDIR/history.jsonl"
@@ -143,7 +143,7 @@ set +e; CM list-sessions --json < /dev/null > "$TMP/ls.out" 2> "$TMP/ls.err"; rc
 grep -q "needs FROM" "$TMP/ls.err" || fail "list-sessions --json with no FROM lacks 'needs FROM'"
 CM list-sessions "$ALPHA" --json < /dev/null | grep -q '"title"' || fail "list-sessions --json lacks a title key"
 sleep 1
-CM "$ALPHA" "$BETA" --apply --yes --json > /dev/null 2>&1 < /dev/null || fail "apply for restore-latest failed"
+CM --from-dir "$ALPHA" --to-dir "$BETA" --apply --yes --json > /dev/null 2>&1 < /dev/null || fail "apply for restore-latest failed"
 CM restore < /dev/null > /dev/null 2> "$TMP/rl.err" || { cat "$TMP/rl.err" >&2; fail "restore with no id and no terminal failed"; }
 [ -d "$ALPHA/src" ] && [ ! -e "$BETA" ] || fail "restore without id did not restore the latest"
 
@@ -156,7 +156,7 @@ set +e; within "$BIN" list-sessions --claude-dir "$CDIR" --claude-json "$CJSON" 
 set +e; within "$BIN" < /dev/null > /dev/null 2> /dev/null; rc=$?; set -e
 [ "$rc" -eq 2 ] || fail "bare claude-mv (stdin+stderr /dev/null) exited $rc, want 2"
 sleep 1
-CM "$ALPHA" "$BETA" --apply --yes --json > /dev/null 2>&1 < /dev/null || fail "apply for /dev/null restore failed"
+CM --from-dir "$ALPHA" --to-dir "$BETA" --apply --yes --json > /dev/null 2>&1 < /dev/null || fail "apply for /dev/null restore failed"
 set +e; within "$BIN" restore --claude-dir "$CDIR" --claude-json "$CJSON" < /dev/null > /dev/null 2> /dev/null; rc=$?; set -e
 [ "$rc" -eq 0 ] || fail "restore (stdin+stderr /dev/null) exited $rc, want 0"
 [ -d "$ALPHA/src" ] && [ ! -e "$BETA" ] || fail "restore (stdin+stderr /dev/null) did not restore the latest"
@@ -169,7 +169,7 @@ LIVESTART=$(TZ=UTC LC_ALL=C LANG=C ps -o lstart= -p "$LIVEPID" | tr -s '[:space:
 [ -n "$LIVESTART" ] || fail "could not read start time of pid $LIVEPID"
 printf '{"pid":%s,"procStart":"%s","sessionId":"s1","cwd":"%s","kind":"interactive","status":"busy"}\n' \
   "$LIVEPID" "$LIVESTART" "$ALPHA" > "$LIVEREC"
-set +e; TZ=America/Phoenix CM "$ALPHA" "$BETA" --json > "$TMP/live.json" 2> "$TMP/live.err"; rc=$?; set -e
+set +e; TZ=America/Phoenix CM --from-dir "$ALPHA" --to-dir "$BETA" --json > "$TMP/live.json" 2> "$TMP/live.err"; rc=$?; set -e
 [ "$rc" -eq 3 ] || { cat "$TMP/live.json" "$TMP/live.err" >&2; fail "plan with a live session exited $rc, want 3"; }
 grep -q '"live_session"' "$TMP/live.json" || fail "plan lacks a live_session blocked entry"
 kill "$LIVEPID" 2>/dev/null || true; wait "$LIVEPID" 2>/dev/null || true; LIVEPID=""

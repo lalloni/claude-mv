@@ -27,6 +27,15 @@ type usageError struct{ Msg, Hint string }
 
 func (e *usageError) Error() string { return e.Msg }
 
+// Full is the message followed by the hint on its own line (if any); print
+// this, not Error, so the hint is never lost.
+func (e *usageError) Full() string {
+	if e.Hint == "" {
+		return e.Msg
+	}
+	return e.Msg + "\n" + e.Hint
+}
+
 // errHelp is returned by parseFlags when -h or --help is given.
 var errHelp = errors.New("help requested")
 

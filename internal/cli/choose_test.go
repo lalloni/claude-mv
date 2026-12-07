@@ -270,16 +270,13 @@ func TestPromptLineEOFAborts(t *testing.T) {
 }
 
 func TestPreviewOnlyDispatchesForExactHelperShape(t *testing.T) {
-	// A FROM named __preview is an ordinary move: it is planned (and blocked
-	// here because the folder does not exist), not swallowed silently.
-	code, out, _ := run("__preview", "NEW")
-	if code != 2 || !strings.Contains(out, "BLOCKED") {
-		t.Fatalf("code=%d out=%q", code, out)
-	}
-	// One argument is the old usage error.
-	code, _, errs := run("__preview")
-	if code != 2 || !strings.Contains(errs, "expected FROM and TO") || !strings.Contains(errs, "Usage") {
-		t.Fatalf("code=%d err=%q", code, errs)
+	// Any other __preview shape is not swallowed: it reaches the move
+	// command, which rejects the positional with the usual hint.
+	for _, args := range [][]string{{"__preview", "NEW"}, {"__preview"}, {"__preview", "project", "--claude-dir", "/x"}} {
+		code, out, errs := run(args...)
+		if code != 2 || out != "" || !strings.HasPrefix(errs, "claude-mv: unexpected argument \"__preview\"\nuse --from-dir/--to-dir/--session\n") || !strings.Contains(errs, "Usage") {
+			t.Fatalf("%q: code=%d out=%q err=%q", args, code, out, errs)
+		}
 	}
 	for _, args := range [][]string{
 		{"__preview", "project", "--claude-dir", "/x"},
@@ -298,7 +295,7 @@ func TestPreviewOnlyDispatchesForExactHelperShape(t *testing.T) {
 
 func TestUsageMarksPickerArgumentsOptional(t *testing.T) {
 	code, out, _ := run("help")
-	for _, want := range []string{"claude-mv [FROM [TO]]", "list-sessions [FROM]", "restore [ID]", "fuzzy picker opens", "--json is not set"} {
+	for _, want := range []string{"claude-mv [--from-dir [DIR]]", "list-sessions [FROM]", "restore [ID]", "fuzzy picker opens", "--json is not set"} {
 		if code != 0 || !strings.Contains(out, want) {
 			t.Fatalf("usage lacks %q:\n%s", want, out)
 		}

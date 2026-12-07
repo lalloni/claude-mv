@@ -87,7 +87,7 @@ func exists(p string) bool { _, err := os.Lstat(p); return err == nil }
 
 func TestPlanOnlyChangesNothing(t *testing.T) {
 	w := newWorld(t)
-	code, out, errs := w.run(w.from, w.to)
+	code, out, errs := w.run("--from-dir", w.from, "--to-dir", w.to)
 	if code != 0 {
 		t.Fatalf("code=%d err=%s", code, errs)
 	}
@@ -97,7 +97,7 @@ func TestPlanOnlyChangesNothing(t *testing.T) {
 	if !exists(w.from) || exists(w.to) || exists(w.f.Layout.BackupsDir()) {
 		t.Fatal("plan changed something")
 	}
-	code, out, _ = w.run(w.from, w.to, "--json")
+	code, out, _ = w.run("--from-dir", w.from, "--to-dir", w.to, "--json")
 	var p plan.Plan
 	if code != 0 || json.Unmarshal([]byte(out), &p) != nil || p.Mode != plan.ModeDir {
 		t.Fatalf("json: code=%d out=%s", code, out)
@@ -106,7 +106,7 @@ func TestPlanOnlyChangesNothing(t *testing.T) {
 
 func TestApplyYesJSONResult(t *testing.T) {
 	w := newWorld(t)
-	code, out, errs := w.run(w.from, w.to, "--apply", "--yes", "--json")
+	code, out, errs := w.run("--from-dir", w.from, "--to-dir", w.to, "--apply", "--yes", "--json")
 	if code != 0 {
 		t.Fatalf("code=%d err=%s", code, errs)
 	}
@@ -124,7 +124,7 @@ func TestApplyYesJSONResult(t *testing.T) {
 
 func TestApplyHumanOutputHasResumeHint(t *testing.T) {
 	w := newWorld(t)
-	code, out, errs := w.run(w.from, w.to, "--yes", "--apply")
+	code, out, errs := w.run("--from-dir", w.from, "--to-dir", w.to, "--yes", "--apply")
 	if code != 0 || !strings.Contains(out, "claude --resume") || !strings.Contains(out, "20261130T180000Z") {
 		t.Fatalf("code=%d out=%s err=%s", code, out, errs)
 	}
@@ -132,7 +132,7 @@ func TestApplyHumanOutputHasResumeHint(t *testing.T) {
 
 func TestApplyWithoutTTYOrYesExits2(t *testing.T) {
 	w := newWorld(t)
-	code, _, errs := w.run(w.from, w.to, "--apply")
+	code, _, errs := w.run("--from-dir", w.from, "--to-dir", w.to, "--apply")
 	if code != 2 || errs == "" {
 		t.Fatalf("code=%d err=%q", code, errs)
 	}
@@ -145,12 +145,12 @@ func TestApplyTTYPromptDefaultsNo(t *testing.T) {
 	w := newWorld(t)
 	w.tty = true
 	w.stdin = "\n"
-	code, _, errs := w.run(w.from, w.to, "--apply")
+	code, _, errs := w.run("--from-dir", w.from, "--to-dir", w.to, "--apply")
 	if code != 0 || !strings.Contains(errs, "Proceed? [y/N]") || exists(w.to) {
 		t.Fatalf("code=%d err=%s", code, errs)
 	}
 	w.stdin = "y\n"
-	code, _, _ = w.run(w.from, w.to, "--apply")
+	code, _, _ = w.run("--from-dir", w.from, "--to-dir", w.to, "--apply")
 	if code != 0 || !exists(w.to) {
 		t.Fatalf("code=%d", code)
 	}
@@ -160,18 +160,18 @@ func TestBlockedLiveSessionExits3AndAppliesNothing(t *testing.T) {
 	w := newWorld(t)
 	w.f.AddRunRecord(100, "t0", "s1", w.from)
 	w.proc[100] = "t0"
-	code, out, _ := w.run(w.from, w.to, "--apply", "--yes")
+	code, out, _ := w.run("--from-dir", w.from, "--to-dir", w.to, "--apply", "--yes")
 	if code != 3 {
 		t.Fatalf("code=%d", code)
 	}
-	want := "Quit the Claude session(s) using " + w.from + ", then run in a separate terminal: claude-mv " + w.from + " " + w.to + " --apply"
+	want := "Quit the Claude session(s) using " + w.from + ", then run in a separate terminal: claude-mv --from-dir " + w.from + " --to-dir " + w.to + " --apply"
 	if !strings.Contains(out, want) {
 		t.Fatalf("missing follow-up in %s", out)
 	}
 	if !exists(w.from) || exists(w.to) || exists(w.f.Layout.BackupsDir()) {
 		t.Fatal("applied while blocked")
 	}
-	code, out, _ = w.run(w.from, w.to, "--json")
+	code, out, _ = w.run("--from-dir", w.from, "--to-dir", w.to, "--json")
 	var p plan.Plan
 	if code != 3 || json.Unmarshal([]byte(out), &p) != nil || len(p.Blocked) == 0 {
 		t.Fatalf("code=%d out=%s", code, out)
@@ -182,7 +182,7 @@ func TestConflictExits4(t *testing.T) {
 	w := newWorld(t)
 	d := w.f.AddProject(w.to)
 	w.f.WriteFile(filepath.Join(d, "s1.jsonl"), `{"type":"user","cwd":"`+w.to+`"}`+"\n")
-	code, _, _ := w.run(w.from, w.to)
+	code, _, _ := w.run("--from-dir", w.from, "--to-dir", w.to)
 	if code != 4 {
 		t.Fatalf("code=%d", code)
 	}
@@ -190,7 +190,7 @@ func TestConflictExits4(t *testing.T) {
 
 func TestRestoreCommand(t *testing.T) {
 	w := newWorld(t)
-	if code, _, e := w.run(w.from, w.to, "--apply", "--yes"); code != 0 {
+	if code, _, e := w.run("--from-dir", w.from, "--to-dir", w.to, "--apply", "--yes"); code != 0 {
 		t.Fatal(e)
 	}
 	if code, _, _ := w.run("restore", "--json"); code != 0 {
@@ -201,7 +201,7 @@ func TestRestoreCommand(t *testing.T) {
 	}
 	// explicit id after a second apply
 	w.now = w.now.Add(time.Minute)
-	w.run(w.from, w.to, "--apply", "--yes")
+	w.run("--from-dir", w.from, "--to-dir", w.to, "--apply", "--yes")
 	if code, _, e := w.run("restore", "20261130T180100Z"); code != 0 {
 		t.Fatal(e)
 	}
@@ -215,7 +215,7 @@ func TestRestoreNoBackupsAndModified(t *testing.T) {
 	if code, _, errs := w.run("restore"); code != 1 || !strings.Contains(errs, "no backups") {
 		t.Fatalf("code=%d err=%s", code, errs)
 	}
-	w.run(w.from, w.to, "--apply", "--yes")
+	w.run("--from-dir", w.from, "--to-dir", w.to, "--apply", "--yes")
 	w.f.WriteFile(filepath.Join(w.f.ProjectDir(w.to), "new.jsonl"), "{}\n")
 	code, _, errs := w.run("restore")
 	if code != 1 || !strings.Contains(errs, "--force") || !strings.Contains(errs, "renamed") {
@@ -228,7 +228,7 @@ func TestRestoreNoBackupsAndModified(t *testing.T) {
 
 func TestBackupsCommandJSON(t *testing.T) {
 	w := newWorld(t)
-	w.run(w.from, w.to, "--apply", "--yes")
+	w.run("--from-dir", w.from, "--to-dir", w.to, "--apply", "--yes")
 	code, out, _ := w.run("backups", "--json")
 	var got []map[string]any
 	if code != 0 || json.Unmarshal([]byte(out), &got) != nil || len(got) != 1 || got[0]["id"] != "20261130T180000Z" {
@@ -255,7 +255,7 @@ func TestListSessionsOutput(t *testing.T) {
 
 func TestSessionModeFlagsSelectUnion(t *testing.T) {
 	w := newSessionWorld(t)
-	code, out, errs := w.run(w.from, w.to, "--session", "s1", "--grep", "PROMPT S3", "--json")
+	code, out, errs := w.run("--from-dir", w.from, "--to-dir", w.to, "--session", "s1", "--grep", "PROMPT S3", "--json")
 	var p plan.Plan
 	if code != 0 || json.Unmarshal([]byte(out), &p) != nil {
 		t.Fatalf("code=%d out=%s err=%s", code, out, errs)
@@ -263,10 +263,10 @@ func TestSessionModeFlagsSelectUnion(t *testing.T) {
 	if p.Mode != plan.ModeSessions || strings.Join(p.SessionIDs, ",") != "s1,s3" {
 		t.Fatalf("plan %+v", p)
 	}
-	if code, _, _ := w.run(w.from, w.to, "--grep", "("); code != 2 {
+	if code, _, _ := w.run("--from-dir", w.from, "--to-dir", w.to, "--grep", "("); code != 2 {
 		t.Fatalf("bad regex code=%d", code)
 	}
-	code, out, _ = w.run(w.from, w.to, "--session", "s2", "--apply", "--yes", "--json")
+	code, out, _ = w.run("--from-dir", w.from, "--to-dir", w.to, "--session", "s2", "--apply", "--yes", "--json")
 	if code != 0 || !exists(filepath.Join(w.f.ProjectDir(w.to), "s2.jsonl")) || exists(filepath.Join(w.f.ProjectDir(w.from), "s2.jsonl")) {
 		t.Fatalf("code=%d out=%s", code, out)
 	}
@@ -274,13 +274,13 @@ func TestSessionModeFlagsSelectUnion(t *testing.T) {
 
 func TestUsageErrors(t *testing.T) {
 	w := newWorld(t)
-	for _, args := range [][]string{{w.from}, {w.from, w.to, "--bogus"}, {"list-sessions"}, {"restore", "a", "b"}, {"backups", "x"}, {}} {
+	for _, args := range [][]string{{w.from}, {"--from-dir", w.from}, {"--from-dir", w.from, "--to-dir", w.to, "--bogus"}, {"list-sessions"}, {"restore", "a", "b"}, {"backups", "x"}, {}} {
 		code, out, errs := w.run(args...)
 		if code != 2 || errs == "" || out != "" {
 			t.Fatalf("%v code=%d out=%q err=%q", args, code, out, errs)
 		}
 	}
-	for _, args := range [][]string{{w.from, w.to, "--help"}, {"-h"}, {"--help"}, {"restore", "-h"}, {"backups", "--help"}, {"list-sessions", "-h"}, {"help"}} {
+	for _, args := range [][]string{{"--from-dir", w.from, "--to-dir", w.to, "--help"}, {"-h"}, {"--help"}, {"restore", "-h"}, {"backups", "--help"}, {"list-sessions", "-h"}, {"help"}} {
 		code, out, errs := w.run(args...)
 		if code != 0 || !strings.Contains(out, "Usage") || errs != "" {
 			t.Fatalf("%v code=%d out=%q err=%q", args, code, out, errs)
@@ -292,6 +292,7 @@ func TestFollowUpCommand(t *testing.T) {
 	dir := &plan.Plan{Mode: plan.ModeDir, From: "/a/foo", To: "/a/bar"}
 	ses := &plan.Plan{Mode: plan.ModeSessions, From: "/a/foo", To: "/a/bar", SessionIDs: []string{"s1", "s3"}}
 	odd := &plan.Plan{Mode: plan.ModeDir, From: "/a/my proj", To: "/a/it's"}
+	dash := &plan.Plan{Mode: plan.ModeSessions, From: "-a", To: "/b", SessionIDs: []string{"-s1", "s2"}}
 	tests := []struct {
 		name       string
 		p          *plan.Plan
@@ -299,12 +300,13 @@ func TestFollowUpCommand(t *testing.T) {
 		dir, cjson string
 		want       string
 	}{
-		{"dir", dir, false, "", "", "claude-mv /a/foo /a/bar --apply"},
-		{"dir no-mv", dir, true, "", "", "claude-mv /a/foo /a/bar --no-mv --apply"},
-		{"sessions", ses, false, "", "", "claude-mv /a/foo /a/bar --session s1 --session s3 --apply"},
-		{"sessions no-mv", ses, true, "", "", "claude-mv /a/foo /a/bar --session s1 --session s3 --no-mv --apply"},
-		{"claude paths", dir, false, "/c/d", "/c/j.json", "claude-mv /a/foo /a/bar --claude-dir /c/d --claude-json /c/j.json --apply"},
-		{"quoting", odd, false, "/x y", "", `claude-mv '/a/my proj' '/a/it'\''s' --claude-dir '/x y' --apply`},
+		{"dir", dir, false, "", "", "claude-mv --from-dir /a/foo --to-dir /a/bar --apply"},
+		{"dir no-mv", dir, true, "", "", "claude-mv --from-dir /a/foo --to-dir /a/bar --no-mv --apply"},
+		{"sessions", ses, false, "", "", "claude-mv --from-dir /a/foo --to-dir /a/bar --session s1 --session s3 --apply"},
+		{"sessions no-mv", ses, true, "", "", "claude-mv --from-dir /a/foo --to-dir /a/bar --session s1 --session s3 --no-mv --apply"},
+		{"claude paths", dir, false, "/c/d", "/c/j.json", "claude-mv --from-dir /a/foo --to-dir /a/bar --claude-dir /c/d --claude-json /c/j.json --apply"},
+		{"quoting", odd, false, "/x y", "", `claude-mv --from-dir '/a/my proj' --to-dir '/a/it'\''s' --claude-dir '/x y' --apply`},
+		{"leading dash", dash, false, "-c", "", "claude-mv --from-dir=-a --to-dir /b --session=-s1 --session s2 --claude-dir=-c --apply"},
 	}
 	for _, tc := range tests {
 		if got := followUpCommand(tc.p, tc.noMv, tc.dir, tc.cjson); got != tc.want {
@@ -317,8 +319,8 @@ func TestLiveHintSessionModeKeepsRequest(t *testing.T) {
 	w := newSessionWorld(t)
 	w.f.AddRunRecord(100, "t0", "s1", w.from)
 	w.proc[100] = "t0"
-	code, out, _ := w.run(w.from, w.to, "--session", "s1", "--no-mv")
-	want := "claude-mv " + w.from + " " + w.to + " --session s1 --no-mv --apply"
+	code, out, _ := w.run("--from-dir", w.from, "--to-dir", w.to, "--session", "s1", "--no-mv")
+	want := "claude-mv --from-dir " + w.from + " --to-dir " + w.to + " --session s1 --no-mv --apply"
 	if code != 3 || !strings.Contains(out, want) {
 		t.Fatalf("code=%d out=%s", code, out)
 	}
@@ -368,7 +370,7 @@ func TestApplyClaudeJSONChangedExits1WithRetryHint(t *testing.T) {
 		e := Env{Home: w.f.Root, IsTTY: func() bool { return false }, CheckProc: func() error { return nil },
 			Now:  func() time.Time { return w.now },
 			Proc: hookProc{func() { w.f.SetClaudeJSON(w.from, "/changed") }}}
-		c := Run([]string{w.from, w.to, "--apply", "--yes"}, strings.NewReader(""), &out, &errb, e)
+		c := Run([]string{"--from-dir", w.from, "--to-dir", w.to, "--apply", "--yes"}, strings.NewReader(""), &out, &errb, e)
 		return c, out.String(), errb.String()
 	}
 	code, out, errs := env()
@@ -386,7 +388,7 @@ func TestApplyGenericErrorExits1WithText(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(w.f.Layout.BackupsDir(), "20261130T180000Z"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	code, out, errs := w.run(w.from, w.to, "--apply", "--yes")
+	code, out, errs := w.run("--from-dir", w.from, "--to-dir", w.to, "--apply", "--yes")
 	if code != 1 || out != "" || !strings.Contains(errs, "already exists") {
 		t.Fatalf("code=%d out=%q err=%q", code, out, errs)
 	}
@@ -401,11 +403,11 @@ func TestWarningsPrintedHumanAndJSON(t *testing.T) {
 	if err := os.MkdirAll(plain, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	code, out, _ := w.run(plain, filepath.Join(w.base, "work", "plain2"))
+	code, out, _ := w.run("--from-dir", plain, "--to-dir", filepath.Join(w.base, "work", "plain2"))
 	if code != 0 || !strings.Contains(out, "WARNING: no Claude state found for "+plain) {
 		t.Fatalf("code=%d out=%s", code, out)
 	}
-	code, out, errs := w.run(plain, filepath.Join(w.base, "work", "plain2"), "--json")
+	code, out, errs := w.run("--from-dir", plain, "--to-dir", filepath.Join(w.base, "work", "plain2"), "--json")
 	var p map[string]any
 	if code != 0 || json.Unmarshal([]byte(out), &p) != nil {
 		t.Fatalf("code=%d out=%s", code, out)
@@ -420,7 +422,7 @@ func TestApplyFailureJSONIsOneDocument(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(w.f.Layout.BackupsDir(), "20261130T180000Z"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	code, out, errs := w.run(w.from, w.to, "--apply", "--yes", "--json")
+	code, out, errs := w.run("--from-dir", w.from, "--to-dir", w.to, "--apply", "--yes", "--json")
 	var doc map[string]string
 	dec := json.NewDecoder(strings.NewReader(out))
 	if code != 1 || dec.Decode(&doc) != nil || dec.More() {
@@ -438,7 +440,7 @@ func TestApplyFailureAfterBackupReportsRollbackAndID(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.Chmod(parent, 0o755) })
-	code, out, errs := w.run(w.from, w.to, "--apply", "--yes", "--json")
+	code, out, errs := w.run("--from-dir", w.from, "--to-dir", w.to, "--apply", "--yes", "--json")
 	var doc map[string]string
 	if code != 1 || json.Unmarshal([]byte(out), &doc) != nil {
 		t.Fatalf("code=%d out=%q err=%s", code, out, errs)
@@ -459,7 +461,7 @@ func TestApplyRollbackFailedIsNotNothingChanged(t *testing.T) {
 	var out, errb bytes.Buffer
 	code := failApply(&out, &errb, true, err, &apply.Result{BackupID: "20261130T180000Z"}, "claude-mv a b --apply")
 	if code != 1 || strings.Contains(errb.String(), "Nothing was changed") || strings.Contains(errb.String(), "Retry") ||
-		!strings.Contains(errb.String(), "claude-mv restore 20261130T180000Z --force") {
+		!strings.Contains(errb.String(), "claude-mv restore --backup 20261130T180000Z --force") {
 		t.Fatalf("code=%d err=%s", code, errb.String())
 	}
 	var doc map[string]string
@@ -475,7 +477,7 @@ func TestApplyInterruptedBeforeBackup(t *testing.T) {
 	var out, errb bytes.Buffer
 	env := Env{Home: w.f.Root, IsTTY: func() bool { return false }, CheckProc: func() error { return nil },
 		Now: func() time.Time { return w.now }, Proc: w.proc, Signals: sig}
-	code := Run([]string{w.from, w.to, "--apply", "--yes"}, strings.NewReader(""), &out, &errb, env)
+	code := Run([]string{"--from-dir", w.from, "--to-dir", w.to, "--apply", "--yes"}, strings.NewReader(""), &out, &errb, env)
 	if code != 1 || !strings.Contains(errb.String(), "interrupted") || !strings.Contains(errb.String(), "Nothing was changed") {
 		t.Fatalf("code=%d err=%s", code, errb.String())
 	}
@@ -495,12 +497,12 @@ func TestApplyAndRestoreRefuseWhileLocked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	code, _, errs := w.run(w.from, w.to, "--apply", "--yes")
+	code, _, errs := w.run("--from-dir", w.from, "--to-dir", w.to, "--apply", "--yes")
 	if code != 1 || !strings.Contains(errs, "another claude-mv") {
 		t.Fatalf("apply code=%d err=%s", code, errs)
 	}
 	unlock()
-	if code, _, e := w.run(w.from, w.to, "--apply", "--yes"); code != 0 {
+	if code, _, e := w.run("--from-dir", w.from, "--to-dir", w.to, "--apply", "--yes"); code != 0 {
 		t.Fatal(e)
 	}
 	unlock, err = backup.Lock(w.f.Layout)
@@ -530,7 +532,7 @@ func TestApplyRefusesSessionThatBecameLive(t *testing.T) {
 		Now: func() time.Time { return w.now },
 		// Dead while planning, live at apply time.
 		Proc: funcProc(func(int) (string, bool) { calls++; return "t0", calls > 1 })}
-	code := Run([]string{w.from, w.to, "--apply", "--yes"}, strings.NewReader(""), &out, &errb, env)
+	code := Run([]string{"--from-dir", w.from, "--to-dir", w.to, "--apply", "--yes"}, strings.NewReader(""), &out, &errb, env)
 	if code != 1 || !strings.Contains(errb.String(), "became live") || !strings.Contains(errb.String(), "separate terminal: claude-mv ") {
 		t.Fatalf("code=%d err=%s", code, errb.String())
 	}
@@ -545,7 +547,7 @@ func (f funcProc) StartTime(pid int) (string, bool) { return f(pid) }
 
 func TestRestoreKeepsEditsAndForceFallback(t *testing.T) {
 	w := newWorld(t)
-	if code, _, e := w.run(w.from, w.to, "--apply", "--yes"); code != 0 {
+	if code, _, e := w.run("--from-dir", w.from, "--to-dir", w.to, "--apply", "--yes"); code != 0 {
 		t.Fatal(e)
 	}
 	h := w.f.Layout.HistoryPath()
@@ -568,7 +570,7 @@ func TestRestoreKeepsEditsAndForceFallback(t *testing.T) {
 	// A second apply, then something rewrites history: plain restore refuses,
 	// --force byte-restores and says so.
 	w.now = w.now.Add(time.Minute)
-	if code, _, e := w.run(w.from, w.to, "--apply", "--yes"); code != 0 {
+	if code, _, e := w.run("--from-dir", w.from, "--to-dir", w.to, "--apply", "--yes"); code != 0 {
 		t.Fatal(e)
 	}
 	w.f.WriteFile(h, `{"project":"/compacted"}`+"\n")
@@ -590,12 +592,12 @@ func TestEmptyHomeNeedsExplicitPaths(t *testing.T) {
 			Cwd: func() (string, error) { return w.base, nil }}
 		return Run(args, strings.NewReader(""), &out, &errb, env), errb.String()
 	}
-	for _, args := range [][]string{{w.from, w.to}, {"restore"}, {"backups"}, {"list-sessions", w.from}, {w.from, w.to, "--claude-dir", w.f.Layout.ClaudeDir}} {
+	for _, args := range [][]string{{"--from-dir", w.from, "--to-dir", w.to}, {"restore"}, {"backups"}, {"list-sessions", w.from}, {"--from-dir", w.from, "--to-dir", w.to, "--claude-dir", w.f.Layout.ClaudeDir}} {
 		if code, errs := run(args...); code != 2 || !strings.Contains(errs, "home directory") {
 			t.Errorf("%v: code=%d err=%s", args, code, errs)
 		}
 	}
-	if code, errs := run(w.from, w.to, "--claude-dir", w.f.Layout.ClaudeDir, "--claude-json", w.f.Layout.ClaudeJSON); code != 0 {
+	if code, errs := run("--from-dir", w.from, "--to-dir", w.to, "--claude-dir", w.f.Layout.ClaudeDir, "--claude-json", w.f.Layout.ClaudeJSON); code != 0 {
 		t.Fatalf("explicit paths: code=%d err=%s", code, errs)
 	}
 	if code, errs := run("install-skill"); code != 1 || !strings.Contains(errs, "home directory") {
@@ -606,11 +608,11 @@ func TestEmptyHomeNeedsExplicitPaths(t *testing.T) {
 func TestRestoreOlderChainedBackupExplainsCauseAndHint(t *testing.T) {
 	w := newWorld(t)
 	third := filepath.Join(w.base, "work", "third")
-	if code, _, e := w.run(w.from, w.to, "--apply", "--yes"); code != 0 {
+	if code, _, e := w.run("--from-dir", w.from, "--to-dir", w.to, "--apply", "--yes"); code != 0 {
 		t.Fatal(e)
 	}
 	w.now = w.now.Add(time.Minute)
-	if code, _, e := w.run(w.to, third, "--apply", "--yes"); code != 0 {
+	if code, _, e := w.run("--from-dir", w.to, "--to-dir", third, "--apply", "--yes"); code != 0 {
 		t.Fatal(e)
 	}
 	ms, err := backup.List(w.f.Layout)
@@ -621,5 +623,176 @@ func TestRestoreOlderChainedBackupExplainsCauseAndHint(t *testing.T) {
 	if code != 1 || !strings.Contains(errs, "neither "+w.from+" nor "+w.to) ||
 		!strings.Contains(errs, "if a later move superseded this backup, restore the newer backup first") {
 		t.Fatalf("code=%d err=%s", code, errs)
+	}
+}
+
+func TestMovePlanWithFlags(t *testing.T) {
+	w := newWorld(t)
+	code, out, errs := w.run("--from-dir", w.from, "--to-dir", w.to)
+	if code != 0 || !strings.Contains(out, "Plan: move Claude state from "+w.from+" to "+w.to) || !strings.Contains(out, "Nothing changed") {
+		t.Fatalf("code=%d out=%s err=%s", code, out, errs)
+	}
+	// Any order, and the --flag=value form.
+	code, out, errs = w.run("--json", "--to-dir="+w.to, "--from-dir="+w.from)
+	var p plan.Plan
+	if code != 0 || json.Unmarshal([]byte(out), &p) != nil || p.Mode != plan.ModeDir || p.From != w.from || p.To != w.to {
+		t.Fatalf("code=%d out=%s err=%s", code, out, errs)
+	}
+	if !exists(w.from) || exists(w.to) || exists(w.f.Layout.BackupsDir()) {
+		t.Fatal("plan changed something")
+	}
+}
+
+func TestMovePositionalRejectedWithHint(t *testing.T) {
+	w := newWorld(t)
+	for _, tc := range []struct {
+		args []string
+		word string
+	}{
+		{[]string{w.from, w.to}, w.from},
+		{[]string{w.from, w.to, "--apply", "--yes"}, w.from},
+		{[]string{"--from-dir", w.from, w.to}, w.to},
+		{[]string{"--from-dir", w.from, "--to-dir", w.to, "extra"}, "extra"},
+	} {
+		code, out, errs := w.run(tc.args...)
+		want := "claude-mv: unexpected argument \"" + tc.word + "\"\nuse --from-dir/--to-dir/--session\n"
+		if code != 2 || out != "" || !strings.HasPrefix(errs, want) || !strings.Contains(errs, "Usage:") {
+			t.Fatalf("%v: code=%d out=%q err=%q", tc.args, code, out, errs)
+		}
+	}
+	if !exists(w.from) || exists(w.to) || exists(w.f.Layout.BackupsDir()) {
+		t.Fatal("changed")
+	}
+}
+
+func TestMoveApplyRequiresYesWithoutTTY(t *testing.T) {
+	w := newWorld(t)
+	for _, args := range [][]string{
+		{"--from-dir", w.from, "--to-dir", w.to, "--apply"},
+		{"--apply", "--to-dir", w.to, "--from-dir", w.from, "--json"},
+	} {
+		code, out, errs := w.run(args...)
+		if code != 2 || out != "" || !strings.Contains(errs, "--apply needs an interactive terminal or --yes") {
+			t.Fatalf("%v: code=%d out=%q err=%q", args, code, out, errs)
+		}
+	}
+	if !exists(w.from) || exists(w.to) || exists(w.f.Layout.BackupsDir()) {
+		t.Fatal("changed")
+	}
+}
+
+// shellWords splits s like a POSIX shell for the subset followUpCommand
+// emits: blanks separate words, '...' quotes literally, and a backslash
+// outside quotes escapes the next character. Any other shell-special
+// character outside quotes fails the test, since a shell would expand it.
+func shellWords(t *testing.T, s string) []string {
+	t.Helper()
+	var words []string
+	var cur strings.Builder
+	inWord, inQuote := false, false
+	rs := []rune(s)
+	for i := 0; i < len(rs); i++ {
+		r := rs[i]
+		switch {
+		case inQuote:
+			if r == '\'' {
+				inQuote = false
+			} else {
+				cur.WriteRune(r)
+			}
+		case r == '\'':
+			inQuote, inWord = true, true
+		case r == '\\':
+			if i+1 == len(rs) {
+				t.Fatalf("trailing backslash in %q", s)
+			}
+			i++
+			cur.WriteRune(rs[i])
+			inWord = true
+		case r == ' ':
+			if inWord {
+				words = append(words, cur.String())
+				cur.Reset()
+				inWord = false
+			}
+		case strings.ContainsRune("\"$`!*?[]{}()<>|&;#~\t\n", r) || r > 127:
+			t.Fatalf("unquoted %q in %q", r, s)
+		default:
+			cur.WriteRune(r)
+			inWord = true
+		}
+	}
+	if inQuote {
+		t.Fatalf("unterminated quote in %q", s)
+	}
+	if inWord {
+		words = append(words, cur.String())
+	}
+	return words
+}
+
+func TestFollowUpCommandRoundTrips(t *testing.T) {
+	tests := []struct {
+		name       string
+		p          *plan.Plan
+		noMv       bool
+		dir, cjson string
+	}{
+		{"space", &plan.Plan{Mode: plan.ModeDir, From: "/a/my proj", To: "/b/new home"}, false, "", ""},
+		{"quote", &plan.Plan{Mode: plan.ModeDir, From: "/a/it's", To: "/b/'quoted'"}, true, "", ""},
+		{"dollar", &plan.Plan{Mode: plan.ModeSessions, From: "/a/$HOME", To: "/b/${x}", SessionIDs: []string{"s1", "s$2"}}, false, "/c/$d", ""},
+		{"backtick", &plan.Plan{Mode: plan.ModeDir, From: "/a/`id`", To: "/b/$(id)"}, false, "", "/j/`x`.json"},
+		{"leading dash", &plan.Plan{Mode: plan.ModeSessions, From: "-a b", To: "--to-dir", SessionIDs: []string{"-s1", "--apply"}}, true, "-c", "-j k"},
+		{"non-ascii", &plan.Plan{Mode: plan.ModeDir, From: "/a/ünïcødé", To: "/b/日本"}, false, "/c/é", ""},
+		{"inner dash and equals", &plan.Plan{Mode: plan.ModeSessions, From: "/a/-x", To: "/b/a=b", SessionIDs: []string{"a=b"}}, false, "", ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := followUpCommand(tc.p, tc.noMv, tc.dir, tc.cjson)
+			words := shellWords(t, cmd)
+			if len(words) == 0 || words[0] != "claude-mv" {
+				t.Fatalf("words = %q", words)
+			}
+			pf, err := parseFlags(moveSpecs(), words[1:])
+			if err != nil {
+				t.Fatalf("%s: %v", cmd, err)
+			}
+			for name, want := range map[string]string{"from-dir": tc.p.From, "to-dir": tc.p.To, "claude-dir": tc.dir, "claude-json": tc.cjson} {
+				got, ok := pf.Value(name)
+				if want == "" {
+					if pf.Has(name) {
+						t.Fatalf("%s: unexpected --%s", cmd, name)
+					}
+					continue
+				}
+				if !ok || got != want || pf.Bare(name) {
+					t.Fatalf("%s: --%s = %q (%v), want %q", cmd, name, got, ok, want)
+				}
+			}
+			var wantIDs []string
+			if tc.p.Mode == plan.ModeSessions {
+				wantIDs = tc.p.SessionIDs
+			}
+			if got := pf.Values("session"); strings.Join(got, "\x00") != strings.Join(wantIDs, "\x00") || pf.Bare("session") {
+				t.Fatalf("%s: sessions = %q, want %q", cmd, got, wantIDs)
+			}
+			if !pf.Flag("apply") || pf.Flag("no-mv") != tc.noMv || pf.Flag("yes") || pf.Flag("json") || pf.Has("grep") {
+				t.Fatalf("%s: flags wrong", cmd)
+			}
+		})
+	}
+}
+
+func TestApplyFailureHintUsesBackupFlag(t *testing.T) {
+	// The restore command itself takes --backup only once Task 3 lands; this
+	// pins the hint text the move command prints. (The first line is the
+	// apply engine's own error text, which this command does not rewrite.)
+	err := &apply.RollbackError{Cause: os.ErrPermission, Err: os.ErrPermission, BackupID: "20261130T180000Z"}
+	var out, errb bytes.Buffer
+	failApply(&out, &errb, false, err, &apply.Result{BackupID: "20261130T180000Z"}, "")
+	lines := strings.Split(strings.TrimSuffix(errb.String(), "\n"), "\n")
+	want := "The rollback did not complete; files may be partly changed. Review them, then run: claude-mv restore --backup 20261130T180000Z --force"
+	if len(lines) != 2 || lines[1] != want {
+		t.Fatalf("err=%s", errb.String())
 	}
 }

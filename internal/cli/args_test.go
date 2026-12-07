@@ -2,6 +2,7 @@ package cli
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -52,16 +53,99 @@ func TestParseBareBeforeFlag(t *testing.T) {
 }
 
 func TestParseBareWithEmptyEquals(t *testing.T) {
-	p, err := parseFlags(testSpecs, []string{"--to-dir=", "/x"})
-	if err == nil {
-		t.Fatalf("a positional after bare flag must be rejected, got %+v", p)
+	_, err := parseFlags(testSpecs, []string{"--to-dir=", "/x"})
+	ue := mustUsage(t, err)
+	if ue.Msg != `unexpected argument "/x"` || ue.Hint != "use --from-dir/--to-dir/--session" {
+		t.Fatalf("a positional after a bare flag must be rejected: %+v", ue)
 	}
-	p, err = parseFlags(testSpecs, []string{"--to-dir="})
+	for _, args := range [][]string{{"--to-dir="}, {"--session="}} {
+		p, err := parseFlags(testSpecs, args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		name := strings.TrimSuffix(args[0][2:], "=")
+		if !p.Has(name) || !p.Bare(name) || len(p.Values(name)) != 0 {
+			t.Fatalf("%v: empty = value is bare", args)
+		}
+	}
+}
+
+func TestParseEmptyStringArgumentIsBareAndConsumed(t *testing.T) {
+	p, err := parseFlags(testSpecs, []string{"--to-dir", "", "--json"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !p.Bare("to-dir") {
-		t.Fatal("empty = value is bare")
+	if !p.Bare("to-dir") || !p.Flag("json") {
+		t.Fatal("--to-dir \"\" is bare and the empty argument is consumed")
+	}
+	if _, ok := p.Value("to-dir"); ok {
+		t.Fatal("bare flag has no value")
+	}
+	p, err = parseFlags(testSpecs, []string{"--to-dir", ""})
+	if err != nil || !p.Bare("to-dir") {
+		t.Fatalf("at end: err=%v", err)
+	}
+}
+
+func TestParseValueContainingEquals(t *testing.T) {
+	p, err := parseFlags(testSpecs, []string{"--from-dir=a=b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := p.Value("from-dir"); !ok || v != "a=b" {
+		t.Fatalf("from-dir = %q %v", v, ok)
+	}
+}
+
+func TestParseRepeatedSessionMixedForms(t *testing.T) {
+	p, err := parseFlags(testSpecs, []string{"--session=1", "--session", "2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := p.Value("session"); v != "2" {
+		t.Fatalf("last value = %q", v)
+	}
+	if got := p.Values("session"); !reflect.DeepEqual(got, []string{"1", "2"}) {
+		t.Fatalf("values = %v", got)
+	}
+	if p.Bare("session") {
+		t.Fatal("no bare occurrence")
+	}
+}
+
+func TestParseFirstErrorWins(t *testing.T) {
+	_, err := parseFlags(testSpecs, []string{"--bogus", "-h"})
+	if ue := mustUsage(t, err); ue.Msg != "unknown flag --bogus" {
+		t.Fatalf("msg = %q", ue.Msg)
+	}
+	if _, err := parseFlags(testSpecs, []string{"-h", "--bogus"}); err != errHelp {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestParseSingleDashHelpOnlyExactH(t *testing.T) {
+	if _, err := parseFlags(testSpecs, []string{"-h"}); err != errHelp {
+		t.Fatalf("-h: err = %v", err)
+	}
+	for _, a := range []string{"-help", "-hx", "-h=1"} {
+		_, err := parseFlags(testSpecs, []string{a})
+		ue := mustUsage(t, err)
+		if ue.Msg != fmt.Sprintf("unknown flag %q (flags use two dashes)", a) {
+			t.Fatalf("%s: msg = %q", a, ue.Msg)
+		}
+	}
+}
+
+func TestUsageErrorFull(t *testing.T) {
+	e := &usageError{Msg: "unexpected argument \"x\"", Hint: "use --from-dir/--to-dir/--session"}
+	if got := e.Full(); got != "unexpected argument \"x\"\nuse --from-dir/--to-dir/--session" {
+		t.Fatalf("Full = %q", got)
+	}
+	if e.Error() != e.Msg {
+		t.Fatalf("Error = %q, want Msg only", e.Error())
+	}
+	if got := (&usageError{Msg: "m"}).Full(); got != "m" {
+		t.Fatalf("Full without hint = %q", got)
 	}
 }
 
@@ -124,13 +208,13 @@ func TestParseDuplicateNonRepeatable(t *testing.T) {
 	} {
 		_, err := parseFlags(testSpecs, args)
 		ue := mustUsage(t, err)
-		if !strings.Contains(ue.Msg, "--") {
-			t.Fatalf("%v: msg should name the flag: %q", args, ue.Msg)
+		want := "--to-dir given more than once"
+		if args[0] == "--json" {
+			want = "--json given more than once"
 		}
-	}
-	_, err := parseFlags(testSpecs, []string{"--json", "--json"})
-	if ue := mustUsage(t, err); !strings.Contains(ue.Msg, "--json") {
-		t.Fatalf("msg = %q", ue.Msg)
+		if ue.Msg != want {
+			t.Fatalf("%v: msg = %q, want %q", args, ue.Msg, want)
+		}
 	}
 }
 
@@ -153,11 +237,14 @@ func TestParseSingleDashLongFlag(t *testing.T) {
 }
 
 func TestParseBooleanWithValueRejected(t *testing.T) {
-	for _, a := range []string{"--json=false", "--json=true", "--apply="} {
+	for a, want := range map[string]string{
+		"--json=false": "--json takes no value",
+		"--json=true":  "--json takes no value",
+		"--apply=":     "--apply takes no value",
+	} {
 		_, err := parseFlags(testSpecs, []string{a})
-		ue := mustUsage(t, err)
-		if !strings.Contains(ue.Msg, "--") {
-			t.Fatalf("%s: %q", a, ue.Msg)
+		if ue := mustUsage(t, err); ue.Msg != want {
+			t.Fatalf("%s: msg = %q, want %q", a, ue.Msg, want)
 		}
 	}
 }

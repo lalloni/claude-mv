@@ -120,23 +120,32 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
+// flagArg renders --name VALUE shell-quoted; a value starting with - is
+// written --name=VALUE so the parser does not take the flag as bare.
+func flagArg(name, v string) string {
+	if strings.HasPrefix(v, "-") {
+		return "--" + name + "=" + shellQuote(v)
+	}
+	return "--" + name + " " + shellQuote(v)
+}
+
 // followUpCommand rebuilds the --apply command for the plan's request.
 // claudeDir and claudeJSON are only given when they differ from the defaults.
 func followUpCommand(p *plan.Plan, noMv bool, claudeDir, claudeJSON string) string {
-	args := []string{"claude-mv", shellQuote(p.From), shellQuote(p.To)}
+	args := []string{"claude-mv", flagArg("from-dir", p.From), flagArg("to-dir", p.To)}
 	if p.Mode == plan.ModeSessions {
 		for _, id := range p.SessionIDs {
-			args = append(args, "--session", shellQuote(id))
+			args = append(args, flagArg("session", id))
 		}
 	}
 	if noMv {
 		args = append(args, "--no-mv")
 	}
 	if claudeDir != "" {
-		args = append(args, "--claude-dir", shellQuote(claudeDir))
+		args = append(args, flagArg("claude-dir", claudeDir))
 	}
 	if claudeJSON != "" {
-		args = append(args, "--claude-json", shellQuote(claudeJSON))
+		args = append(args, flagArg("claude-json", claudeJSON))
 	}
 	return strings.Join(append(args, "--apply"), " ")
 }

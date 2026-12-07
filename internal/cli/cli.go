@@ -119,8 +119,8 @@ func (c common) layout(env Env) (claudestate.Layout, error) {
 }
 
 const usage = `Usage:
-  claude-mv [FROM [TO]] [--apply [--yes]] [--json] [--no-mv]
-            [--session ID]... [--grep RE] [--pick]
+  claude-mv [--from-dir [DIR]] [--to-dir [DIR]] [--session [ID]]... [--grep RE]
+            [--no-mv] [--apply [--yes]] [--json]
             [--claude-dir DIR] [--claude-json FILE]
   claude-mv restore [ID] [--force]
   claude-mv backups [--json]
@@ -130,10 +130,11 @@ const usage = `Usage:
   claude-mv help
 
 Without --apply, claude-mv only prints the plan and changes nothing.
-FROM, TO and ID are optional only on a terminal: when stdin and stderr are
-terminals and --json is not set, a fuzzy picker opens for what is missing.
-A FROM named like a subcommand (restore, backups, list-sessions, install-skill,
-version, help) must be passed as ./name.
+A missing or value-less --from-dir/--to-dir, a bare --session, and a missing
+list-sessions FROM or restore ID are allowed only on a terminal: when stdin and
+stderr are terminals and --json is not set, a fuzzy picker opens for them.
+Without --session or --grep the whole folder moves. A value that starts with -
+must be written --flag=value.
 `
 
 // Run executes the CLI and returns the process exit code.
@@ -171,34 +172,62 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, env Env) int 
 	return runMove(args, in, stdout, stderr, env)
 }
 
+// moveSpecs are the flags of the move command (claude-mv [flags]).
+func moveSpecs() []flagSpec {
+	return append([]flagSpec{
+		{Name: "from-dir", Kind: kindOptValue},
+		{Name: "to-dir", Kind: kindOptValue},
+		{Name: "session", Kind: kindOptValue, Repeatable: true},
+		{Name: "grep", Kind: kindValue},
+		{Name: "no-mv", Kind: kindBool},
+		{Name: "apply", Kind: kindBool},
+		{Name: "yes", Kind: kindBool},
+	}, commonSpecs()...)
+}
+
+// moveUsage reports a usage mistake of the move command: exit 2.
+func moveUsage(stderr io.Writer, msg string) int {
+	fmt.Fprintf(stderr, "claude-mv: %s\n\n%s", msg, usage)
+	return 2
+}
+
 func runMove(args []string, in *bufio.Reader, stdout, stderr io.Writer, env Env) int {
-	fs := newFlagSet("claude-mv", stderr)
-	var c common
-	c.register(fs)
-	var sessions stringList
-	var doApply, yes, noMv, pick bool
-	var grep string
-	fs.BoolVar(&doApply, "apply", false, "perform the move (default: print the plan only)")
-	fs.BoolVar(&yes, "yes", false, "skip the confirmation prompt")
-	fs.BoolVar(&noMv, "no-mv", false, "do not move the folder itself")
-	fs.Var(&sessions, "session", "move only this session id (repeatable)")
-	fs.StringVar(&grep, "grep", "", "move sessions whose first prompt matches this regexp")
-	fs.BoolVar(&pick, "pick", false, "choose sessions interactively")
-	pos, code := parseArgs(fs, args, stdout, stderr, usage)
-	if code >= 0 {
-		return code
+	pf, err := parseFlags(moveSpecs(), args)
+	if errors.Is(err, errHelp) {
+		fmt.Fprint(stdout, usage)
+		return 0
 	}
-	if len(pos) > 2 || (len(pos) < 2 && !env.interactive(c.json)) {
-		fmt.Fprintf(stderr, "claude-mv: expected FROM and TO\n\n%s", usage)
-		return 2
+	var ue *usageError
+	if errors.As(err, &ue) {
+		return moveUsage(stderr, ue.Full())
 	}
-	if pick && c.json {
-		fmt.Fprintln(stderr, "claude-mv: --pick cannot be combined with --json")
-		return 2
+	if err != nil {
+		return moveUsage(stderr, err.Error())
 	}
-	if pick && !env.interactive(false) {
-		fmt.Fprintln(stderr, "claude-mv: --pick needs an interactive terminal")
-		return 2
+	c := common{json: pf.Flag("json")}
+	c.claudeDir, _ = pf.Value("claude-dir")
+	c.claudeJSON, _ = pf.Value("claude-json")
+	doApply, yes, noMv := pf.Flag("apply"), pf.Flag("yes"), pf.Flag("no-mv")
+	grep, _ := pf.Value("grep")
+	from, haveFrom := pf.Value("from-dir")
+	to, haveTo := pf.Value("to-dir")
+	ids := pf.Values("session")
+	pickIDs := pf.Bare("session")
+	// --session (bare or not) or --grep selects session mode; without them
+	// the whole folder moves and the session picker never opens.
+	sessionMode := pf.Has("session") || pf.Has("grep")
+
+	// Pickers (and the TO prompt) need both terminals and no --json; without
+	// them every missing value is a usage error, in FROM, sessions, TO order.
+	if !env.interactive(c.json) {
+		switch {
+		case !haveFrom:
+			return moveUsage(stderr, "--from-dir is required (or run in a terminal to choose it)")
+		case pickIDs:
+			return moveUsage(stderr, "--session needs a session id (or run in a terminal to choose sessions)")
+		case !haveTo:
+			return moveUsage(stderr, "--to-dir is required (or run in a terminal to choose it)")
+		}
 	}
 	if grep != "" {
 		if _, err := regexp.Compile("(?i)" + grep); err != nil {
@@ -217,23 +246,20 @@ func runMove(args []string, in *bufio.Reader, stdout, stderr io.Writer, env Env)
 	}
 
 	// FROM is chosen first, then sessions, then TO (which depends on the mode).
-	from, fromDir := "", ""
-	if len(pos) > 0 {
-		from = pos[0]
-	} else {
+	fromDir := ""
+	if !haveFrom {
 		fp, err := chooseProject(env, layout, stderr, "FROM", "", false)
 		if err != nil {
 			return pickerFailed(stderr, err)
 		}
 		if !fp.PathKnown {
-			fmt.Fprintln(stderr, unknownPathMsg("FROM", fp))
+			fmt.Fprintln(stderr, unknownPathMsg("--from-dir", fp))
 			return 1
 		}
 		from, fromDir = fp.Path, fp.Dir
 	}
 
-	ids := append([]string(nil), sessions...)
-	if pick {
+	if pickIDs {
 		abs, err := slug.Normalize(from)
 		if err != nil {
 			fmt.Fprintf(stderr, "claude-mv: %v\n", err)
@@ -246,14 +272,12 @@ func runMove(args []string, in *bufio.Reader, stdout, stderr io.Writer, env Env)
 		if err != nil {
 			return pickerFailed(stderr, err)
 		}
-		ids = append(ids, picked...)
+		ids = append(ids, picked...) // the planner de-duplicates the union
 	}
 
-	var to string
 	switch {
-	case len(pos) == 2:
-		to = pos[1]
-	case len(ids) > 0 || grep != "" || pick:
+	case haveTo:
+	case sessionMode:
 		// Session mode needs an existing destination folder, so unknown and
 		// missing projects are not offered.
 		exclude := from
@@ -265,7 +289,7 @@ func runMove(args []string, in *bufio.Reader, stdout, stderr io.Writer, env Env)
 			return pickerFailed(stderr, err)
 		}
 		if !tp.PathKnown {
-			fmt.Fprintln(stderr, unknownPathMsg("TO", tp))
+			fmt.Fprintln(stderr, unknownPathMsg("--to-dir", tp))
 			return 1
 		}
 		to = tp.Path
@@ -359,7 +383,7 @@ func failApply(stdout, stderr io.Writer, asJSON bool, err error, res *apply.Resu
 	var live *apply.LiveSessionError
 	switch {
 	case errors.As(err, &rb): // first: it also wraps the original cause
-		fmt.Fprintf(stderr, "The rollback did not complete; files may be partly changed. Review them, then run: claude-mv restore %s --force\n", rb.BackupID)
+		fmt.Fprintf(stderr, "The rollback did not complete; files may be partly changed. Review them, then run: claude-mv restore --backup %s --force\n", rb.BackupID)
 	case errors.As(err, &live):
 		if retry != "" {
 			fmt.Fprintf(stderr, "Quit those Claude session(s), then run in a separate terminal: %s\n", retry)
@@ -385,8 +409,8 @@ func failApply(stdout, stderr io.Writer, asJSON bool, err error, res *apply.Resu
 
 // unknownPathMsg is the refusal for a project whose directory path could not
 // be recovered from its sessions (its Path is only the slug).
-func unknownPathMsg(label string, p claudestate.ProjectInfo) string {
-	return fmt.Sprintf("claude-mv: path unknown for project %s; pass %s explicitly", p.Slug, label)
+func unknownPathMsg(flag string, p claudestate.ProjectInfo) string {
+	return fmt.Sprintf("claude-mv: path unknown for project %s; pass %s explicitly", p.Slug, flag)
 }
 
 func listFor(from string, l claudestate.Layout) ([]claudestate.SessionInfo, error) {
