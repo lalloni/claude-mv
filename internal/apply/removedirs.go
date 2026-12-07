@@ -16,7 +16,66 @@ import (
 // and removed (see SetBeforeRemoveDir in export_test.go).
 var beforeRemoveDir func(path string)
 
-const reasonCaseOnly = "same directory as the destination, or differs from it only in case (case-only rename)"
+// reasonSourceChanged keeps a source slug dir that differs from what
+// copy_slugs read: its destination may not hold the newer content.
+const reasonSourceChanged = "source changed after copy"
+
+// srcStat is what copy_slugs saw of one source entry when it copied it.
+type srcStat struct {
+	typ   fs.FileMode // type bits only
+	size  int64       // not for directories
+	mtime int64       // UnixNano; not for directories
+}
+
+func statOf(info fs.FileInfo) srcStat {
+	s := srcStat{typ: info.Mode().Type()}
+	if !info.IsDir() {
+		s.size, s.mtime = info.Size(), info.ModTime().UnixNano()
+	}
+	return s
+}
+
+// recordCopied remembers a source entry as copy_slugs saw it, before reading
+// it.
+func (a *applier) recordCopied(path string, info fs.FileInfo) {
+	if a.copied == nil {
+		a.copied = map[string]srcStat{}
+	}
+	a.copied[path] = statOf(info)
+}
+
+// sourceUnchanged reports whether the tree at src is exactly what copy_slugs
+// recorded: the same entries (none new, none missing) with the same type
+// and, for non-directories, the same size and mtime.
+func (a *applier) sourceUnchanged(src string) bool {
+	seen := 0
+	err := filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if rec, ok := a.copied[p]; !ok || rec != statOf(info) {
+			return errChanged
+		}
+		seen++
+		return nil
+	})
+	if err != nil {
+		return false
+	}
+	recorded := 0
+	for p := range a.copied {
+		if p == src || strings.HasPrefix(p, src+string(filepath.Separator)) {
+			recorded++
+		}
+	}
+	return seen == recorded
+}
+
+var errChanged = errors.New("changed")
 
 // SourceKept is a source slug dir that directory mode's remove_sources kept
 // in place, and why.
@@ -28,11 +87,13 @@ type SourceKept struct {
 // removeSourceDirs is remove_sources in directory mode: after verify, it
 // removes each of the plan's source slug dirs (root and descendants, nothing
 // else) once keepReason finds no reason to keep it, so no stale copy of the
-// sessions remains. The backup holds the originals; RecordApplied after the
-// step records them as gone, so restore recreates them. A dir that fails a
-// check is kept and reported in Result.SourceDirsKept; only an I/O error
-// while removing (or an interrupt between pairs) fails the step, which rolls
-// the whole apply back.
+// sessions remains. A source that is the same directory as its destination
+// (a case-only rename on a case-insensitive filesystem) is skipped silently:
+// nothing stale remains. The backup holds the originals; RecordApplied after
+// each removal records it as gone, so a restore after a crash between pairs
+// needs no --force and recreates them. A dir that fails a check is kept and
+// reported in Result.SourceDirsKept; only an I/O error while removing (or an
+// interrupt between pairs) fails the step, which rolls the whole apply back.
 func (a *applier) removeSourceDirs() error {
 	for _, sc := range a.slugs {
 		if beforeRemoveDir != nil {
@@ -40,6 +101,9 @@ func (a *applier) removeSourceDirs() error {
 		}
 		if a.interrupted() {
 			return ErrInterrupted
+		}
+		if sc.sameDir || sameFile(sc.src, sc.dst) {
+			continue
 		}
 		if reason := a.keepReason(sc); reason != "" {
 			a.res.SourceDirsKept = append(a.res.SourceDirsKept, SourceKept{Slug: filepath.Base(sc.src), Reason: reason})
@@ -52,19 +116,20 @@ func (a *applier) removeSourceDirs() error {
 		if err := syncDir(filepath.Dir(sc.src)); err != nil {
 			return err
 		}
+		if err := a.b.RecordApplied(); err != nil {
+			return fmt.Errorf("record progress: %w", err)
+		}
 	}
 	return nil
 }
 
 // keepReason returns why the source slug dir of sc must not be removed, or
 // "" when it may: it is a real directory (not a symlink) directly under the
-// projects dir, it is neither its own destination nor any other pair's
-// (same file, or the same path ignoring case), and its destination holds
-// everything that is in it (verifyTreeCovers).
+// projects dir, it is not another pair's destination (os.SameFile), it is
+// unchanged since copy_slugs read it, and its destination holds everything
+// that is in it (verifyTreeCovers). The caller has already skipped a source
+// that is the same directory as its own destination.
 func (a *applier) keepReason(sc slugCopy) string {
-	if sc.sameDir {
-		return reasonCaseOnly
-	}
 	projects := filepath.Clean(a.l.ProjectsDir())
 	if filepath.Dir(sc.src) != projects {
 		return "not directly under " + projects
@@ -81,12 +146,12 @@ func (a *applier) keepReason(sc slugCopy) string {
 		return "is not a directory"
 	}
 	for _, o := range a.slugs {
-		if strings.EqualFold(sc.src, o.dst) || sameFile(sc.src, o.dst) {
-			if o.dst == sc.dst {
-				return reasonCaseOnly
-			}
+		if sameFile(sc.src, o.dst) {
 			return "is also the destination of " + filepath.Base(o.src)
 		}
+	}
+	if !a.sourceUnchanged(sc.src) {
+		return reasonSourceChanged
 	}
 	if err := verifyTreeCovers(sc.src, sc.dst); err != nil {
 		return "destination incomplete: " + err.Error()
@@ -96,7 +161,8 @@ func (a *applier) keepReason(sc slugCopy) string {
 
 // verifyTreeCovers checks that dst holds every entry of src at the same
 // relative path: regular files byte-identical (sha256), except .jsonl files,
-// which only need the same number of lines (copy_slugs rewrote their cwd);
+// which need the same number of lines and of non-JSON lines (copy_slugs
+// rewrote their cwd);
 // directories present as directories; symlinks present as symlinks with the
 // same target. Extra entries in dst are fine. Symlinks are never followed.
 // The error names the first missing or mismatched relative path.
@@ -154,8 +220,8 @@ func verifyTreeCovers(src, dst string) error {
 	})
 }
 
-// sameFileContent compares two regular files: .jsonl by line count, any
-// other file by sha256.
+// sameFileContent compares two regular files: .jsonl by line statistics
+// (lines and non-JSON lines, as verify does), any other file by sha256.
 func sameFileContent(rel, src, dst string) error {
 	if strings.HasSuffix(src, ".jsonl") {
 		ss, err := statFile(src)
@@ -166,8 +232,8 @@ func sameFileContent(rel, src, dst string) error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", rel, err)
 		}
-		if ss.lines != ts.lines {
-			return fmt.Errorf("%s has %d lines at the destination, want %d", rel, ts.lines, ss.lines)
+		if ss != ts {
+			return fmt.Errorf("%s has %d lines (%d not JSON) at the destination, want %d (%d)", rel, ts.lines, ts.invalid, ss.lines, ss.invalid)
 		}
 		return nil
 	}

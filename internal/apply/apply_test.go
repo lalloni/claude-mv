@@ -1343,10 +1343,45 @@ func TestCaseOnlyRenameKeepsDirectory(t *testing.T) {
 	if readFile(t, filepath.Join(f.ProjectDir(to), "memory", "m.md")) != "m" || !exists(filepath.Join(f.ProjectDir(to), "s1.jsonl")) {
 		t.Fatal("case-only rename lost the slug dir content")
 	}
+	// Source and destination are one directory: nothing stale, nothing to report.
 	eq(t, "removed", res.SourceDirsRemoved, 0)
-	if len(res.SourceDirsKept) != 1 || res.SourceDirsKept[0].Slug != slug.Slug(from) || res.SourceDirsKept[0].Reason == "" {
-		t.Fatalf("kept %+v", res.SourceDirsKept)
+	if res.SourceDirsKept == nil || len(res.SourceDirsKept) != 0 {
+		t.Fatalf("kept %#v", res.SourceDirsKept)
 	}
+}
+
+func TestCaseSensitiveSlugChangeRemovesOldDir(t *testing.T) {
+	f := testfixture.New(t)
+	base, err := filepath.EvalSymlinks(f.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if caseInsensitive(t, base) {
+		t.Skip("filesystem is case-insensitive")
+	}
+	work := filepath.Join(base, "work")
+	from, to := filepath.Join(work, "Foo"), filepath.Join(work, "foo")
+	mkdir(t, from)
+	f.AddProject(from, "s1")
+	f.WriteFile(filepath.Join(f.ProjectDir(from), "memory", "m.md"), "m")
+	f.SetClaudeJSON(from)
+	p, err := plan.Build(plan.Request{From: from, To: to, Layout: f.Layout, CheckProc: noCheck}, deadProc{})
+	if err != nil || len(p.Blocked) != 0 {
+		t.Fatalf("plan %+v %v", p, err)
+	}
+	res, err := applyT(p, f.Layout, apply.Faults{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exists(f.ProjectDir(from)) {
+		t.Fatal("old slug dir kept on a case-sensitive filesystem")
+	}
+	eq(t, "projects", names(t, f.Layout.ProjectsDir()), []string{slug.Slug(to)})
+	if readFile(t, filepath.Join(f.ProjectDir(to), "memory", "m.md")) != "m" {
+		t.Fatal("memory lost")
+	}
+	eq(t, "removed", res.SourceDirsRemoved, 1)
+	eq(t, "kept", len(res.SourceDirsKept), 0)
 }
 
 func TestSymlinkedSourceSlugDirIsKept(t *testing.T) {
@@ -1541,6 +1576,128 @@ func TestInterruptDuringRemoveSourcesRollsBack(t *testing.T) {
 			res, err := apply.ApplyWith(p, w.f.Layout, apply.Options{Now: now, Proc: deadProc{}, Signals: sig})
 			if len(seen) != 2 || !errors.Is(err, apply.ErrInterrupted) || !strings.Contains(err.Error(), "remove_sources") || !strings.Contains(err.Error(), "rolled back") || res == nil {
 				t.Fatalf("seen %v err %v res %+v", seen, err, res)
+			}
+			sameTree(t, before, snapshot(t, w.base))
+		})
+	}
+}
+
+// changedAfterCopy applies edit to the source tree after the copy (at
+// verify) and checks that the root source slug dir is kept, intact, with
+// the reason "source changed after copy", while the descendant is removed.
+func changedAfterCopy(t *testing.T, w *world, edit func(src string)) {
+	t.Helper()
+	p := dirPlan(t, w, false)
+	src := w.slugDir(w.from)
+	var want map[string]node
+	hook := func(s string) error {
+		if s == "verify" {
+			edit(src)
+			want = treeTimes(t, src)
+		}
+		return nil
+	}
+	res, err := applyT(p, w.f.Layout, apply.Faults{After: hook}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sameTree(t, want, treeTimes(t, src))
+	if exists(w.slugDir(w.sub)) {
+		t.Fatal("unchanged descendant not removed")
+	}
+	eq(t, "removed", res.SourceDirsRemoved, 1)
+	if len(res.SourceDirsKept) != 1 || res.SourceDirsKept[0].Slug != slug.Slug(w.from) || !strings.Contains(res.SourceDirsKept[0].Reason, "source changed after copy") {
+		t.Fatalf("kept %+v", res.SourceDirsKept)
+	}
+}
+
+func TestSourceModifiedAfterCopyIsKept(t *testing.T) {
+	w := newDirWorld(t)
+	changedAfterCopy(t, w, func(src string) {
+		p := filepath.Join(src, "s1.jsonl")
+		cur := readFile(t, p)
+		edited := strings.Replace(cur, `"cwd":`, `"edited":true,"cwd":`, 1) // same line count
+		if strings.Count(edited, "\n") != strings.Count(cur, "\n") || edited == cur {
+			t.Fatal("fixture: edit must keep the line count")
+		}
+		w.f.WriteFile(p, edited)
+	})
+}
+
+func TestPartialLastLineCompletedAfterCopyIsKept(t *testing.T) {
+	w := newDirWorld(t)
+	p := filepath.Join(w.slugDir(w.from), "s1.jsonl")
+	appendFile(t, p, `{"type":"user","cwd":"`+w.from+`","message":"half`) // being written
+	changedAfterCopy(t, w, func(string) {
+		appendFile(t, p, ` and the rest"}`+"\n")
+	})
+}
+
+func TestNewSourceFileAfterCopyIsKept(t *testing.T) {
+	w := newDirWorld(t)
+	changedAfterCopy(t, w, func(src string) {
+		w.f.WriteFile(filepath.Join(src, "memory", "late.md"), "written after the copy")
+	})
+}
+
+func TestUnchangedSourceStillRemoved(t *testing.T) {
+	w := newDirWorld(t)
+	// A partial last line that nobody completes is copied as is and proven.
+	appendFile(t, filepath.Join(w.slugDir(w.from), "s1.jsonl"), `{"type":"user","cwd":"`+w.from+`","message":"half`)
+	p := dirPlan(t, w, false)
+	hook := func(s string) error {
+		if s == "verify" { // reading the source changes nothing
+			_ = readFile(t, filepath.Join(w.slugDir(w.from), "s1.jsonl"))
+			_ = names(t, w.slugDir(w.from))
+		}
+		return nil
+	}
+	res, err := applyT(p, w.f.Layout, apply.Faults{After: hook}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exists(w.slugDir(w.from)) || exists(w.slugDir(w.sub)) {
+		t.Fatal("unchanged source slug dirs kept")
+	}
+	eq(t, "removed", res.SourceDirsRemoved, 2)
+	eq(t, "kept", len(res.SourceDirsKept), 0)
+}
+
+// crashNow simulates the process being killed inside the apply.
+type crashNow struct{}
+
+func TestHardCrashBetweenRemovalsRestoresWithoutForce(t *testing.T) {
+	for _, mode := range crashWorlds {
+		if mode == "session" {
+			continue
+		}
+		t.Run(mode, func(t *testing.T) { // not parallel: the hook is package-global
+			w, p := modeWorld(t, mode)
+			if len(p.Pairs) < 2 {
+				t.Fatalf("world %s has %d pair(s)", mode, len(p.Pairs))
+			}
+			before := snapshot(t, w.base)
+			calls := 0
+			defer apply.SetBeforeRemoveDir(func(path string) {
+				calls++
+				if calls == 2 { // the first pair is removed
+					panic(crashNow{})
+				}
+			})()
+			func() {
+				defer func() {
+					if r := recover(); r != (crashNow{}) {
+						panic(r)
+					}
+				}()
+				_, _ = applyT(p, w.f.Layout, apply.Faults{}, now)
+				t.Fatal("apply did not reach the second removal")
+			}()
+			if exists(w.slugDir(w.from)) {
+				t.Fatal("first pair not removed before the crash")
+			}
+			if err := backup.Restore(w.f.Layout, backup.NewID(now), false); err != nil { // no --force
+				t.Fatalf("restore: %v", err)
 			}
 			sameTree(t, before, snapshot(t, w.base))
 		})

@@ -180,6 +180,7 @@ func (a *applier) copyTree(src, dst string) ([]written, error) {
 		if err != nil {
 			return err
 		}
+		a.recordCopied(p, info) // before reading: remove_sources re-checks it
 		mode := info.Mode()
 		switch {
 		case mode.IsDir():

@@ -17,7 +17,8 @@ func SetAfterHistoryRename(f func(path string) error) func() {
 
 // SetBeforeRemoveDir installs a hook run in directory mode's remove_sources
 // before each source slug dir is checked and removed. It returns a function
-// that removes the hook.
+// that removes the hook. The hook is package-global: tests that set it must
+// not run in parallel.
 func SetBeforeRemoveDir(f func(path string)) func() {
 	beforeRemoveDir = f
 	return func() { beforeRemoveDir = nil }

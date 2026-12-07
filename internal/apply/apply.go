@@ -133,7 +133,8 @@ type Result struct {
 	FolderMoved         bool   `json:"folder_moved"`
 	ResumeHint          string `json:"resume_hint"`
 	// Directory mode: source slug dirs removed after verify, and those kept
-	// (a check failed) with the reason. Always [] rather than null.
+	// (a check failed) with the reason. Always [] rather than null. Like the
+	// other counters they describe what was done before any rollback.
 	SourceDirsRemoved int          `json:"source_dirs_removed"`
 	SourceDirsKept    []SourceKept `json:"source_dirs_kept"`
 }
@@ -181,6 +182,9 @@ type applier struct {
 
 	written []written
 	hist    histWrite // what rewrite_history wrote, for verify
+	// copied records each source entry copyTree read, as it was then;
+	// directory mode's remove_sources requires the source to be unchanged.
+	copied map[string]srcStat
 }
 
 // Apply is ApplyWith with only Faults and Now set.

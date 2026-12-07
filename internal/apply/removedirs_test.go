@@ -166,3 +166,31 @@ func readAll(t *testing.T, p string) string {
 	}
 	return string(b)
 }
+
+func TestVerifyTreeCoversInvalidLineCountMismatch(t *testing.T) {
+	src, dst := coverTrees(t)
+	// Same number of lines, but the source's last line is not (yet) JSON.
+	write(t, filepath.Join(src, "s1.jsonl"), `{"cwd":"/old","n":1}`+"\n"+`{"cwd":"/old","n":`)
+	write(t, filepath.Join(dst, "s1.jsonl"), `{"cwd":"/new","n":1}`+"\n"+`{"cwd":"/new","n":2}`+"\n")
+	wantCoverErr(t, verifyTreeCovers(src, dst), "s1.jsonl")
+}
+
+func TestSameDirectoryAsDestinationIsSkippedSilently(t *testing.T) {
+	claude := t.TempDir()
+	d := filepath.Join(claude, "projects", "-work-foo")
+	write(t, filepath.Join(d, "s1.jsonl"), `{"cwd":"/work/foo"}`+"\n")
+	a := &applier{
+		res:   &Result{SourceDirsKept: []SourceKept{}},
+		slugs: []slugCopy{{src: d, dst: d}},
+	}
+	a.l.ClaudeDir = claude
+	if err := a.removeSourceDirs(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(d, "s1.jsonl")); err != nil {
+		t.Fatalf("same directory removed: %v", err)
+	}
+	if a.res.SourceDirsRemoved != 0 || len(a.res.SourceDirsKept) != 0 {
+		t.Fatalf("result %+v", a.res)
+	}
+}
