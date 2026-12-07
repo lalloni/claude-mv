@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"testing"
@@ -297,7 +298,6 @@ func eq(t *testing.T, what string, got, want any) {
 func TestApplyDirMovesFolderAndRewritesAllState(t *testing.T) {
 	w := newDirWorld(t)
 	p := dirPlan(t, w, false)
-	oldMain := snapshot(t, w.slugDir(w.from))
 	sib := snapshot(t, w.slugDir(w.sibling))
 
 	res, err := applyT(p, w.f.Layout, apply.Faults{}, now)
@@ -336,8 +336,10 @@ func TestApplyDirMovesFolderAndRewritesAllState(t *testing.T) {
 		t.Fatalf("symlink %q %v", l, err)
 	}
 
-	// Old slug dirs untouched; sibling untouched.
-	sameTree(t, oldMain, snapshot(t, w.slugDir(w.from)))
+	// Old slug dirs removed (they are in the backup); sibling untouched.
+	if exists(w.slugDir(w.from)) || exists(w.slugDir(w.sub)) {
+		t.Fatal("old slug dirs not removed")
+	}
 	sameTree(t, sib, snapshot(t, w.slugDir(w.sibling)))
 
 	// history.jsonl, run records, .claude.json.
@@ -357,15 +359,16 @@ func TestApplyDirMovesFolderAndRewritesAllState(t *testing.T) {
 	got := *res
 	got.BackupID = ""
 	wantRes := apply.Result{SlugDirs: 2, SessionFilesWritten: 4, CwdRewrites: 6, HistoryRewrites: 2,
-		RunRecordRewrites: 2, KeyMoves: 2, FolderMoved: true, ResumeHint: "cd '" + w.to + "' && claude --resume"}
-	if got != wantRes {
+		RunRecordRewrites: 2, KeyMoves: 2, FolderMoved: true, ResumeHint: "cd '" + w.to + "' && claude --resume",
+		SourceDirsRemoved: 2, SourceDirsKept: []apply.SourceKept{}}
+	if !reflect.DeepEqual(got, wantRes) {
 		t.Fatalf("result %+v\nwant %+v", got, wantRes)
 	}
 	if res.BackupID != backup.NewID(now) {
 		t.Fatalf("backup id %q", res.BackupID)
 	}
 	b, _ := json.Marshal(res)
-	for _, k := range []string{`"backup_id"`, `"slug_dirs"`, `"session_files_written"`, `"cwd_rewrites"`, `"history_rewrites"`, `"run_record_rewrites"`, `"key_moves"`, `"folder_moved"`, `"resume_hint"`} {
+	for _, k := range []string{`"backup_id"`, `"slug_dirs"`, `"session_files_written"`, `"cwd_rewrites"`, `"history_rewrites"`, `"run_record_rewrites"`, `"key_moves"`, `"folder_moved"`, `"resume_hint"`, `"source_dirs_removed"`, `"source_dirs_kept"`} {
 		if !bytes.Contains(b, []byte(k)) {
 			t.Errorf("result JSON lacks %s: %s", k, b)
 		}
@@ -400,7 +403,11 @@ func TestApplyKeepsOldSlugDirInBackup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sameTree(t, before, snapshot(t, w.slugDir(w.from)))
+	// The old slug dir is removed from projects/ but kept in the backup.
+	if exists(w.slugDir(w.from)) {
+		t.Fatal("old slug dir not removed")
+	}
+	sameTree(t, before, snapshot(t, filepath.Join(w.f.Layout.BackupsDir(), res.BackupID, "files", w.slugDir(w.from))))
 	ms, err := backup.List(w.f.Layout)
 	if err != nil || len(ms) != 1 || ms[0].ID != res.BackupID {
 		t.Fatalf("backups %+v %v", ms, err)
@@ -467,8 +474,8 @@ func TestApplySessionModeMovesOnlyChosen(t *testing.T) {
 	got := *res
 	got.BackupID = ""
 	want := apply.Result{SlugDirs: 1, SessionFilesWritten: 3, CwdRewrites: 5, HistoryRewrites: 1,
-		RunRecordRewrites: 1, ResumeHint: "cd " + w.to + " && claude --resume"}
-	if got != want {
+		RunRecordRewrites: 1, ResumeHint: "cd " + w.to + " && claude --resume", SourceDirsKept: []apply.SourceKept{}}
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("result %+v\nwant %+v", got, want)
 	}
 }
@@ -813,7 +820,16 @@ func TestCrashAfterEveryStepIsRecoverable(t *testing.T) {
 					w, p := modeWorld(t, mode)
 					before := snapshot(t, w.base)
 					fired := false
+					sources := []string{w.slugDir(w.from), w.slugDir(w.sub)}
+					var present []string // source slug dirs still there after remove_sources
 					hook := func(s string) error {
+						if s == "remove_sources" && mode != "session" {
+							for _, d := range sources {
+								if exists(d) {
+									present = append(present, d)
+								}
+							}
+						}
 						if s == step {
 							fired = true
 							return boom
@@ -823,6 +839,9 @@ func TestCrashAfterEveryStepIsRecoverable(t *testing.T) {
 					res, err := applyT(p, w.f.Layout, apply.Faults{After: hook, Crash: hard}, now)
 					if !fired || !errors.Is(err, boom) {
 						t.Fatalf("fired=%v err=%v", fired, err)
+					}
+					if step == "remove_sources" && len(present) > 0 {
+						t.Fatalf("remove_sources left the source slug dirs %v", present)
 					}
 					if res == nil || res.BackupID != backup.NewID(now) {
 						t.Fatalf("result %+v", res)
@@ -947,7 +966,7 @@ func TestApplyCaseOnlyRename(t *testing.T) {
 	}
 	before := snapshot(t, base)
 
-	for i, step := range []string{"copy_slugs", "rename_folder", "verify"} {
+	for i, step := range []string{"copy_slugs", "rename_folder", "verify", "remove_sources"} {
 		_, err := applyT(p, f.Layout, apply.Faults{After: func(s string) error {
 			if s == step {
 				return errors.New("boom")
@@ -1045,7 +1064,7 @@ func TestApplyRefusesNewDescendantSinceThePlan(t *testing.T) {
 }
 
 func TestInterruptBetweenEveryStepRollsBack(t *testing.T) {
-	for _, mode := range []string{"dir", "session"} {
+	for _, mode := range crashWorlds {
 		for i, step := range allSteps {
 			t.Run(mode+"/"+step, func(t *testing.T) {
 				t.Parallel()
@@ -1209,4 +1228,321 @@ func TestUserRestoreWhenHistoryPrefixChanged(t *testing.T) {
 	}
 	sameTreeExcept(t, before, snapshot(t, w.base), ".claude/history.jsonl")
 	eq(t, "history", fieldValues(t, w.f.Layout.HistoryPath(), "project")[0], w.from)
+}
+
+// treeTimes records every path under root with its mode, content and mtime,
+// directories included. Symlink mtimes are not recorded: neither the copy nor
+// the backup can set them (Go has no portable lchtimes).
+func treeTimes(t *testing.T, root string) map[string]node {
+	t.Helper()
+	out := map[string]node{}
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, p)
+		n := node{Mode: info.Mode(), MTime: info.ModTime().UnixNano()}
+		switch {
+		case info.Mode()&fs.ModeSymlink != 0:
+			n.Data, err = os.Readlink(p)
+			n.MTime = 0
+		case info.Mode().IsRegular():
+			var b []byte
+			b, err = os.ReadFile(p)
+			n.Data = string(b)
+		}
+		out[rel] = n
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func TestDirMoveRemovesRootAndDescendantSourceDirs(t *testing.T) {
+	w := newDirWorld(t)
+	p := dirPlan(t, w, false)
+	res, err := applyT(p, w.f.Layout, apply.Faults{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{w.slugDir(w.from), w.slugDir(w.sub)} {
+		if exists(d) {
+			t.Errorf("source slug dir %s still present", d)
+		}
+	}
+	newSub := filepath.Join(w.to, "sub")
+	if readFile(t, filepath.Join(w.slugDir(w.to), "memory", "MEMORY.md")) != "remember "+w.from || !exists(filepath.Join(w.slugDir(newSub), "s3.jsonl")) {
+		t.Fatal("destination slug dirs incomplete")
+	}
+	eq(t, "removed", res.SourceDirsRemoved, 2)
+	eq(t, "kept", len(res.SourceDirsKept), 0)
+}
+
+func TestDirMoveKeepsSiblingPrefixProjectDir(t *testing.T) {
+	w := newDirWorld(t)
+	p := dirPlan(t, w, false)
+	sib := treeTimes(t, w.slugDir(w.sibling))
+	res, err := applyT(p, w.f.Layout, apply.Faults{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sameTree(t, sib, treeTimes(t, w.slugDir(w.sibling)))
+	eq(t, "removed", res.SourceDirsRemoved, 2)
+}
+
+func TestDirMoveNoMvRemovesSourceDirs(t *testing.T) {
+	w := newDirWorld(t)
+	if err := os.Rename(w.from, w.to); err != nil {
+		t.Fatal(err)
+	}
+	p := dirPlan(t, w, true)
+	res, err := applyT(p, w.f.Layout, apply.Faults{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exists(w.slugDir(w.from)) || exists(w.slugDir(w.sub)) {
+		t.Fatal("source slug dirs still present")
+	}
+	if !exists(filepath.Join(w.slugDir(w.to), "s1.jsonl")) {
+		t.Fatal("destination missing")
+	}
+	eq(t, "removed", res.SourceDirsRemoved, 2)
+	eq(t, "kept", len(res.SourceDirsKept), 0)
+}
+
+func TestCaseOnlyRenameKeepsDirectory(t *testing.T) {
+	f := testfixture.New(t)
+	base, err := filepath.EvalSymlinks(f.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !caseInsensitive(t, base) {
+		t.Skip("filesystem is case-sensitive")
+	}
+	work := filepath.Join(base, "work")
+	from, to := filepath.Join(work, "Foo"), filepath.Join(work, "foo")
+	mkdir(t, from)
+	f.AddProject(from, "s1")
+	f.WriteFile(filepath.Join(f.ProjectDir(from), "memory", "m.md"), "m")
+	f.SetClaudeJSON(from)
+	p, err := plan.Build(plan.Request{From: from, To: to, Layout: f.Layout, CheckProc: noCheck}, deadProc{})
+	if err != nil || len(p.Blocked) != 0 {
+		t.Fatalf("plan %+v %v", p, err)
+	}
+	res, err := applyT(p, f.Layout, apply.Faults{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eq(t, "projects", names(t, f.Layout.ProjectsDir()), []string{slug.Slug(to)})
+	if readFile(t, filepath.Join(f.ProjectDir(to), "memory", "m.md")) != "m" || !exists(filepath.Join(f.ProjectDir(to), "s1.jsonl")) {
+		t.Fatal("case-only rename lost the slug dir content")
+	}
+	eq(t, "removed", res.SourceDirsRemoved, 0)
+	if len(res.SourceDirsKept) != 1 || res.SourceDirsKept[0].Slug != slug.Slug(from) || res.SourceDirsKept[0].Reason == "" {
+		t.Fatalf("kept %+v", res.SourceDirsKept)
+	}
+}
+
+func TestSymlinkedSourceSlugDirIsKept(t *testing.T) {
+	w := newDirWorld(t)
+	p := dirPlan(t, w, false)
+	src := w.slugDir(w.from)
+	target := filepath.Join(w.base, "elsewhere", "slug")
+	mkdir(t, filepath.Dir(target))
+	var want map[string]node
+	hook := func(s string) error {
+		if s == "verify" { // the source slug dir became a symlink after the copy
+			want = treeTimes(t, src)
+			if err := os.Rename(src, target); err != nil {
+				return err
+			}
+			return os.Symlink(target, src)
+		}
+		return nil
+	}
+	res, err := applyT(p, w.f.Layout, apply.Faults{After: hook}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st, err := os.Lstat(src); err != nil || st.Mode()&fs.ModeSymlink == 0 {
+		t.Fatalf("symlink gone: %v %v", st, err)
+	}
+	sameTree(t, want, treeTimes(t, target))
+	eq(t, "removed", res.SourceDirsRemoved, 1) // the descendant
+	if len(res.SourceDirsKept) != 1 || res.SourceDirsKept[0].Slug != slug.Slug(w.from) || !strings.Contains(res.SourceDirsKept[0].Reason, "symlink") {
+		t.Fatalf("kept %+v", res.SourceDirsKept)
+	}
+}
+
+func TestIncompleteDestinationKeepsSourceWithWarning(t *testing.T) {
+	w := newDirWorld(t)
+	p := dirPlan(t, w, false)
+	src := w.slugDir(w.from)
+	before := treeTimes(t, src)
+	hook := func(s string) error {
+		if s == "verify" { // something removed a copied file after the copy
+			return os.Remove(filepath.Join(w.slugDir(w.to), "memory", "MEMORY.md"))
+		}
+		return nil
+	}
+	res, err := applyT(p, w.f.Layout, apply.Faults{After: hook}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sameTree(t, before, treeTimes(t, src))
+	if exists(w.slugDir(w.sub)) {
+		t.Fatal("complete descendant not removed")
+	}
+	eq(t, "removed", res.SourceDirsRemoved, 1)
+	if len(res.SourceDirsKept) != 1 || res.SourceDirsKept[0].Slug != slug.Slug(w.from) || !strings.Contains(res.SourceDirsKept[0].Reason, "MEMORY.md") {
+		t.Fatalf("kept %+v", res.SourceDirsKept)
+	}
+	b, _ := json.Marshal(res)
+	if !bytes.Contains(b, []byte(`"source_dirs_kept":[{"slug":"`+slug.Slug(w.from)+`","reason":"`)) {
+		t.Fatalf("result JSON %s", b)
+	}
+}
+
+func TestMoveBackAfterMoveSucceedsWithoutConflict(t *testing.T) {
+	w := newDirWorld(t)
+	before := snapshot(t, w.base)
+	if _, err := applyT(dirPlan(t, w, false), w.f.Layout, apply.Faults{}, now); err != nil {
+		t.Fatal(err)
+	}
+	back, err := plan.Build(plan.Request{From: w.to, To: w.from, Layout: w.f.Layout, CheckProc: noCheck}, deadProc{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(back.Blocked) != 0 {
+		t.Fatalf("move back blocked: %+v", back.Blocked)
+	}
+	res, err := applyT(back, w.f.Layout, apply.Faults{}, now.Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	eq(t, "removed", res.SourceDirsRemoved, 2)
+	newSub := filepath.Join(w.to, "sub")
+	if exists(w.to) || exists(w.slugDir(w.to)) || exists(w.slugDir(newSub)) {
+		t.Fatal("B leftovers after moving back")
+	}
+	// Back where it started; the shared state files were rewritten twice, so
+	// compare their content, not their mtimes.
+	rewritten := []string{".claude/history.jsonl", ".claude.json", ".claude/sessions/100.json", ".claude/sessions/101.json", ".claude/sessions/102.json"}
+	after := snapshot(t, w.base)
+	for _, r := range rewritten {
+		if _, ok := before[r]; !ok {
+			t.Fatalf("fixture lacks %s", r)
+		}
+		eq(t, r, after[r].Data == before[r].Data, true)
+	}
+	sameTreeExcept(t, before, after, rewritten...)
+}
+
+func TestRestoreAfterDirMoveRecreatesSourceDirsByteForByte(t *testing.T) {
+	w := newDirWorld(t)
+	p := dirPlan(t, w, false)
+	before := snapshot(t, w.base)
+	slugs := map[string]map[string]node{}
+	for _, d := range []string{w.slugDir(w.from), w.slugDir(w.sub)} {
+		slugs[d] = treeTimes(t, d) // directory mtimes too
+	}
+	res, err := applyT(p, w.f.Layout, apply.Faults{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for d := range slugs {
+		if exists(d) {
+			t.Fatalf("%s not removed", d)
+		}
+	}
+	if err := backup.Restore(w.f.Layout, res.BackupID, false); err != nil { // no --force needed
+		t.Fatal(err)
+	}
+	sameTree(t, before, snapshot(t, w.base))
+	for d, want := range slugs {
+		sameTree(t, want, treeTimes(t, d))
+	}
+}
+
+func TestResultJSONHasSourceDirFields(t *testing.T) {
+	w := newSessionWorld(t)
+	res, err := applyT(sessionPlan(t, w, "s1"), w.f.Layout, apply.Faults{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(res)
+	for _, k := range []string{`"source_dirs_removed":0`, `"source_dirs_kept":[]`} {
+		if !bytes.Contains(b, []byte(k)) {
+			t.Errorf("result JSON lacks %s: %s", k, b)
+		}
+	}
+	dw := newDirWorld(t)
+	res, err = applyT(dirPlan(t, dw, false), dw.f.Layout, apply.Faults{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ = json.Marshal(res)
+	for _, k := range []string{`"source_dirs_removed":2`, `"source_dirs_kept":[]`} {
+		if !bytes.Contains(b, []byte(k)) {
+			t.Errorf("result JSON lacks %s: %s", k, b)
+		}
+	}
+}
+
+func TestSessionModeUnchangedByRemoval(t *testing.T) {
+	w := newSessionWorld(t)
+	src, dst := w.slugDir(w.from), w.slugDir(w.to)
+	srcBefore, dstBefore := snapshot(t, src), snapshot(t, dst)
+	res, err := applyT(sessionPlan(t, w, "s1", "s2"), w.f.Layout, apply.Faults{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Only the chosen sessions left the source; the slug dir and the rest stay.
+	moved := []string{"s1.jsonl", "s2.jsonl", "s1", "s1/subagents", "s1/subagents/agent.jsonl", "s1/link"}
+	srcAfter := snapshot(t, src)
+	for _, m := range moved {
+		if _, ok := srcAfter[m]; ok {
+			t.Errorf("%s still in the source", m)
+		}
+	}
+	sameTreeExcept(t, srcBefore, srcAfter, append(moved, ".")...)
+	sameTreeExcept(t, dstBefore, snapshot(t, dst), append(moved, ".")...)
+	eq(t, "removed", res.SourceDirsRemoved, 0)
+	if res.SourceDirsKept == nil || len(res.SourceDirsKept) != 0 {
+		t.Fatalf("kept %#v", res.SourceDirsKept)
+	}
+}
+
+func TestInterruptDuringRemoveSourcesRollsBack(t *testing.T) {
+	for _, mode := range crashWorlds {
+		if mode == "session" {
+			continue
+		}
+		t.Run(mode, func(t *testing.T) {
+			w, p := modeWorld(t, mode)
+			before := snapshot(t, w.base)
+			sig := make(chan os.Signal, 1)
+			var seen []string
+			defer apply.SetBeforeRemoveDir(func(path string) {
+				seen = append(seen, path)
+				if len(seen) == 2 { // after the first pair was removed
+					if exists(seen[0]) {
+						t.Errorf("%s not removed before the second pair", seen[0])
+					}
+					sig <- os.Interrupt
+				}
+			})()
+			res, err := apply.ApplyWith(p, w.f.Layout, apply.Options{Now: now, Proc: deadProc{}, Signals: sig})
+			if len(seen) != 2 || !errors.Is(err, apply.ErrInterrupted) || !strings.Contains(err.Error(), "remove_sources") || !strings.Contains(err.Error(), "rolled back") || res == nil {
+				t.Fatalf("seen %v err %v res %+v", seen, err, res)
+			}
+			sameTree(t, before, snapshot(t, w.base))
+		})
+	}
 }

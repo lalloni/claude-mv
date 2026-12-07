@@ -6,7 +6,10 @@
 // completes: backup, copy_slugs, rewrite_history, rewrite_run_records,
 // rewrite_claude_json, rename_folder, verify, remove_sources. A step that has
 // nothing to do in a mode (rewrite_claude_json and rename_folder in session
-// mode, remove_sources in directory mode) completes as a no-op.
+// mode) completes as a no-op. remove_sources deletes the moved sessions from
+// FROM's slug dir in session mode and, in directory mode, each source slug
+// dir whose destination provably holds all of it (see removeSourceDirs); the
+// backup keeps the originals and restore recreates them.
 //
 // The backup's applied baseline (backup.RecordApplied) is recorded before the
 // first change and again after every changing step, so after a hard crash a
@@ -129,6 +132,10 @@ type Result struct {
 	KeyMoves            int    `json:"key_moves"`             // .claude.json projects keys re-keyed
 	FolderMoved         bool   `json:"folder_moved"`
 	ResumeHint          string `json:"resume_hint"`
+	// Directory mode: source slug dirs removed after verify, and those kept
+	// (a check failed) with the reason. Always [] rather than null.
+	SourceDirsRemoved int          `json:"source_dirs_removed"`
+	SourceDirsKept    []SourceKept `json:"source_dirs_kept"`
 }
 
 // written is a file the applier wrote, re-checked by the verify step.
@@ -213,7 +220,7 @@ func ApplyWith(p *plan.Plan, l claudestate.Layout, o Options) (*Result, error) {
 	from, to := p.From, p.To
 	a := &applier{
 		p: p, l: l, f: o.Faults, proc: proc, sig: o.Signals, id: backup.NewID(now),
-		res:     &Result{ResumeHint: "cd " + shellQuote(to) + " && claude --resume"},
+		res:     &Result{ResumeHint: "cd " + shellQuote(to) + " && claude --resume", SourceDirsKept: []SourceKept{}},
 		rewrite: func(v string) (string, bool) { return slug.Rewrite(v, from, to) },
 	}
 	if p.Mode == plan.ModeDir {
@@ -301,7 +308,12 @@ func (a *applier) run() (*Result, error) {
 		{StepRewriteClaudeJSON, a.rewriteClaudeJSON},
 		{StepRenameFolder, a.renameFolder},
 		{StepVerify, a.verify},
-		{StepRemoveSources, a.removeSources},
+		{StepRemoveSources, func() error {
+			if a.p.Mode == plan.ModeDir {
+				return a.removeSourceDirs()
+			}
+			return a.removeSources()
+		}},
 	}
 	for i, s := range steps {
 		if err := s.fn(); err != nil {
