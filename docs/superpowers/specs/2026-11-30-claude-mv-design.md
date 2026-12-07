@@ -44,6 +44,9 @@ Slug rule: replace every character outside `[A-Za-z0-9]` with `-`. The slug is l
 ## Behavior
 
 ### Commands
+
+> **Superseded by `2026-12-03-explicit-flags-design.md`:** the positional `FROM TO`, `restore [ID]`, `list-sessions FROM`, `--pick` and the `./name` rule described here were replaced by explicit flags (`--from-dir`, `--to-dir`, `--session`, `restore --backup`).
+
 - `claude-mv <FROM> <TO>`: print the plan, change nothing (default).
 - `claude-mv <FROM> <TO> --apply`: execute. Prompts on a TTY unless `--yes`.
 - `claude-mv restore [<backup-id>]`: undo a prior apply from its backup (latest by default). `claude-mv backups` lists them.
@@ -61,6 +64,9 @@ Slug rule: replace every character outside `[A-Za-z0-9]` with `-`. The slug is l
 6. **`~/.claude.json`.** Re-key via a read, modify, atomic-replace of the whole JSON preserving unknown fields and key order as far as encoding allows. Re-read just before replacing and abort if it changed since the plan (Claude rewrites this file often).
 
 ### Using it from Claude Code
+
+> **Superseded by `2026-12-03-explicit-flags-design.md`:** the commands Claude runs now use `--from-dir`/`--to-dir`/`--session`/`--backup` and never a bare flag.
+
 `install-skill` writes (to `~/.claude/skills/claude-mv/SKILL.md` and `~/.claude/commands/claude-mv.md`, or the project equivalent) instructions that tell Claude to: run `claude-mv FROM TO --json` to get the plan, show it to the user, and then:
 - if the plan reports a live session in FROM (the usual case when renaming the folder you are working in): do not apply. Print the exact `claude-mv FROM TO --apply` command for the user to run in a separate terminal after exiting Claude;
 - otherwise, after the user confirms, run it with `--apply --yes --json`.
@@ -85,6 +91,8 @@ Calls made:
 - **`--delete-source`:** removed from v1. The old slug dir is always kept as part of the backup, and `restore` brings it back.
 
 ### Session-level mode (in v1, per user decision)
+
+> **Superseded by `2026-12-03-explicit-flags-design.md`:** `--pick` and positional FROM/TO are gone; session mode is `--session ID` (bare `--session` opens the picker on a terminal).
 
 Triggered by `--session ID` (repeatable), `--grep RE` (case-insensitive match on a session's first user prompt) or `--pick` (interactive numbered list; requires a TTY, and `--json` plus `--pick` is rejected). Selectors combine as a union. It moves chosen sessions from FROM's project to TO's project; the folders themselves are not moved.
 

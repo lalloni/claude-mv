@@ -35,6 +35,8 @@ Today every command wants its arguments typed in full: `list-sessions` fails wit
 
 ## Where the picker appears
 
+> **Superseded by `2026-12-03-explicit-flags-design.md`:** pickers now open for a missing or bare `--from-dir`/`--to-dir` and a bare `--session`/`--backup`; the positional forms and `--pick` described below were removed.
+
 | Command | Missing parameter | Picker |
 |---|---|---|
 | `list-sessions` | `FROM` | single-select project |
@@ -70,6 +72,8 @@ Rules for all of them:
 - The CLI keeps all existing flag semantics; the picker only fills in values before the existing code runs (plan/apply/list/restore are untouched downstream).
 
 ## Resolved details (builder-check follow-ups; author's calls unless marked)
+
+> **Superseded by `2026-12-03-explicit-flags-design.md`:** `--pick`, the positional FROM/TO flow and `restore [ID]` below no longer exist; the same pickers open for missing or bare flags.
 
 - **Cost of session info.** `list-sessions` keeps its exact message count (an explicit command; the full parse stays). The picker and its preview use a cheap listing instead: file size, mtime, title, and first prompt read from the head of the file only; **no message count in the picker**. Add a light listing function next to the existing one; `list-sessions --json` stays additive (`title` only).
 - **Title precedence.** A name the user set with `/rename` (if it is stored anywhere readable) beats the AI title, which beats the first prompt. The spike verifies where `/rename` names live on real data; if only live-session run records (`sessions/<pid>.json` `name`) hold them, use that source for live sessions only and document it.

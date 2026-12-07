@@ -113,9 +113,9 @@ func rendered(t *testing.T) (string, string) {
 func TestTemplateMentionsExit3Flow(t *testing.T) {
 	s, _ := rendered(t)
 	for _, frag := range []string{
-		"exit code 3", "separate terminal", "claude-mv FROM TO --apply",
+		"exit code 3", "separate terminal", "claude-mv --from-dir FROM --to-dir TO --apply",
 		"--apply --yes --json", "claude-mv restore", "claude-mv backups",
-		"live_session", "list-sessions", "./name", "backup_id", "resume_hint",
+		"live_session", "list-sessions", "backup_id", "resume_hint",
 	} {
 		if !strings.Contains(s, frag) {
 			t.Errorf("SKILL.md missing %q", frag)
@@ -123,7 +123,7 @@ func TestTemplateMentionsExit3Flow(t *testing.T) {
 	}
 }
 
-func TestSkillFrontmatterAndPickRule(t *testing.T) {
+func TestSkillFrontmatter(t *testing.T) {
 	s, _ := rendered(t)
 	if !strings.HasPrefix(s, "---\n") {
 		t.Fatalf("no frontmatter: %q", s[:20])
@@ -136,9 +136,6 @@ func TestSkillFrontmatterAndPickRule(t *testing.T) {
 	if !strings.Contains(fm, "name: claude-mv\n") || !strings.Contains(fm, "description: ") {
 		t.Fatalf("frontmatter: %s", fm)
 	}
-	if !strings.Contains(s, "Never use `--pick`") {
-		t.Error("missing --pick rule")
-	}
 	if !strings.Contains(s, "--yes") {
 		t.Error("missing --yes")
 	}
@@ -146,7 +143,7 @@ func TestSkillFrontmatterAndPickRule(t *testing.T) {
 
 func TestCommandTemplate(t *testing.T) {
 	_, c := rendered(t)
-	for _, frag := range []string{"---\n", "description: ", "argument-hint: <FROM> <TO> [--session ID ...]", "$ARGUMENTS", "claude-mv v9"} {
+	for _, frag := range []string{"---\n", "description: ", "argument-hint: --from-dir <DIR> --to-dir <DIR> [--session ID ...]", "$ARGUMENTS", "claude-mv v9"} {
 		if !strings.Contains(c, frag) {
 			t.Errorf("command missing %q", frag)
 		}
@@ -167,7 +164,7 @@ func TestSkillTextCoversApplyHandoverAndErrors(t *testing.T) {
 	for _, frag := range []string{
 		"`session_ids`", "`--session ID`", "never `--grep`", "printed on stderr",
 		"exit code 1", "`.claude.json` changed", "re-plan", "retry once",
-		"rollback FAILED", "`claude-mv restore ID --force`", "and stop",
+		"rollback FAILED", "`claude-mv restore --backup ID --force`", "and stop",
 		"every entry in `blocked`", "`warnings`", "shell-quote",
 		"`install-skill`",
 	} {
@@ -187,17 +184,15 @@ func TestSkillSaysPickersAreInteractiveOnly(t *testing.T) {
 	for _, frag := range []string{
 		"fuzzy pickers open only for a human at a terminal",
 		"Claude runs without a terminal",
-		"ALWAYS pass explicit FROM, TO and session ids",
 		"never rely on a picker",
 		"never try to answer one",
-		"`--pick` is not for Claude",
 	} {
 		if !strings.Contains(s, frag) {
 			t.Errorf("SKILL.md missing %q", frag)
 		}
 	}
-	if !strings.Contains(c, "explicit FROM and TO") {
-		t.Error("command template missing the explicit FROM and TO rule")
+	if !strings.Contains(c, "explicit value for every flag") {
+		t.Error("command template missing the explicit-values rule")
 	}
 }
 
@@ -213,5 +208,85 @@ func TestSkillUnchangedForRestoreLatest(t *testing.T) {
 		if !strings.Contains(s, frag) {
 			t.Errorf("SKILL.md missing %q", frag)
 		}
+	}
+}
+
+func TestSkillUsesExplicitFlags(t *testing.T) {
+	s, c := rendered(t)
+	for name, doc := range map[string]string{"SKILL.md": s, "command": c} {
+		for _, frag := range []string{"--from-dir", "--to-dir", "--session"} {
+			if !strings.Contains(doc, frag) {
+				t.Errorf("%s missing %q", name, frag)
+			}
+		}
+		for _, bad := range []string{"--pick", "FROM TO", "FROM and TO", "./name", "<FROM>", "<TO>"} {
+			if strings.Contains(doc, bad) {
+				t.Errorf("%s still contains %q", name, bad)
+			}
+		}
+	}
+	if !strings.Contains(s, "--backup") {
+		t.Error("SKILL.md missing --backup")
+	}
+	if strings.Contains(s, "named like a subcommand") {
+		t.Error("SKILL.md still has the reserved-subcommand sentence")
+	}
+	for _, frag := range []string{
+		"claude-mv --from-dir FROM --to-dir TO --json",
+		"claude-mv list-sessions --from-dir DIR --json",
+		"claude-mv restore --backup ID",
+		"`list-sessions`, `restore`, `backups` and `install-skill`) must be the first argument",
+		"--flag=value",
+	} {
+		if !strings.Contains(s, frag) {
+			t.Errorf("SKILL.md missing %q", frag)
+		}
+	}
+}
+
+func TestSkillForbidsBareFlags(t *testing.T) {
+	s, c := rendered(t)
+	for _, frag := range []string{
+		"bare flag",
+		"`--from-dir`, `--to-dir`, `--session` or `--backup` without a value",
+		"opens a picker only a human can answer",
+		"ALWAYS give every value explicitly",
+		"never rely on a picker",
+	} {
+		if !strings.Contains(s, frag) {
+			t.Errorf("SKILL.md missing %q", frag)
+		}
+	}
+	if !strings.Contains(c, "bare flag") || !strings.Contains(c, "explicit value for every flag") {
+		t.Error("command template must forbid bare flags")
+	}
+}
+
+func TestSkillExit3HandoverUsesFlags(t *testing.T) {
+	s, c := rendered(t)
+	for name, doc := range map[string]string{"SKILL.md": s, "command": c} {
+		for _, frag := range []string{"`session_ids`", "--session ID", "never `--grep`"} {
+			if !strings.Contains(doc, frag) {
+				t.Errorf("%s missing %q", name, frag)
+			}
+		}
+	}
+	for _, frag := range []string{
+		"claude-mv --from-dir FROM --to-dir TO --apply",
+		"one `--session ID` flag for each id in the plan's `session_ids`",
+	} {
+		if !strings.Contains(s, frag) {
+			t.Errorf("SKILL.md missing %q", frag)
+		}
+	}
+	if !strings.Contains(c, "claude-mv --from-dir FROM --to-dir TO --apply") {
+		t.Error("command missing the flag-form hand-over command")
+	}
+}
+
+func TestCommandArgumentHint(t *testing.T) {
+	_, c := rendered(t)
+	if !strings.Contains(c, "argument-hint: --from-dir <DIR> --to-dir <DIR> [--session ID ...]\n") {
+		t.Errorf("command argument-hint wrong:\n%s", c)
 	}
 }

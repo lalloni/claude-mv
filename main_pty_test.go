@@ -315,3 +315,64 @@ func TestJSONOnTerminalNeverOpensPicker(t *testing.T) {
 		t.Fatalf("picker opened or stdout used: screen=%q stdout=%q", r.screen.String(), r.stdout.String())
 	}
 }
+
+// A bare --from-dir (written without a value) opens the project picker when
+// stdin and stderr are terminals, like a missing one.
+func TestBareFromDirOpensPickerWithPipedStdout(t *testing.T) {
+	fx := newPtyFixture(t)
+	r := startMain(t, fx, "list-sessions", "--from-dir")
+	off := r.waitScreen(0, "FROM>")
+	off = r.waitScreen(off, "2/2")
+	r.typeKeys("'work/beta")
+	off = r.waitScreen(off, "1/2")
+	r.typeKeys("\r")
+	if code := r.wait(); code != 0 {
+		t.Fatalf("exit %d\nscreen: %q", code, r.screen.String())
+	}
+	if out := r.stdout.String(); !strings.Contains(out, "beta-s1") || strings.Contains(out, "alpha-s1") || !strings.Contains(out, "beta prompt") {
+		t.Fatalf("stdout = %q", out)
+	}
+	if !strings.Contains(r.screen.String(), "FROM: "+fx.beta) {
+		t.Fatalf("no FROM echo on the terminal: %q", r.screen.String())
+	}
+	if strings.Contains(r.stdout.String(), "FROM:") {
+		t.Fatalf("echo leaked to stdout: %q", r.stdout.String())
+	}
+	r.assertCookedTerminal()
+}
+
+func TestBareFromDirEscAbortsWithExit0(t *testing.T) {
+	fx := newPtyFixture(t)
+	r := startMain(t, fx, "list-sessions", "--from-dir")
+	off := r.waitScreen(0, "FROM>")
+	r.waitScreen(off, "2/2")
+	r.typeKeys("\x1b")
+	if code := r.wait(); code != 0 {
+		t.Fatalf("exit %d\nscreen: %q", code, r.screen.String())
+	}
+	if !strings.Contains(r.screen.String(), "Aborted.") {
+		t.Fatalf("no Aborted. message: %q", r.screen.String())
+	}
+	if out := r.stdout.String(); out != "" {
+		t.Fatalf("stdout = %q, want empty", out)
+	}
+	r.assertCookedTerminal()
+}
+
+func TestBareFromDirWithJSONNeverOpensPicker(t *testing.T) {
+	fx := newPtyFixture(t)
+	start := time.Now()
+	r := startMain(t, fx, "list-sessions", "--from-dir", "--json")
+	if code := r.wait(); code != 2 {
+		t.Fatalf("exit %d, want 2\nscreen: %q", code, r.screen.String())
+	}
+	if time.Since(start) > 10*time.Second {
+		t.Fatal("did not exit promptly")
+	}
+	if strings.Contains(r.screen.String(), "FROM>") || r.stdout.String() != "" {
+		t.Fatalf("picker opened or stdout used: screen=%q stdout=%q", r.screen.String(), r.stdout.String())
+	}
+	if !strings.Contains(r.screen.String(), "--from-dir") {
+		t.Fatalf("usage error does not name --from-dir: %q", r.screen.String())
+	}
+}

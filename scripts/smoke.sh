@@ -161,6 +161,28 @@ set +e; within "$BIN" restore --claude-dir "$CDIR" --claude-json "$CJSON" < /dev
 [ "$rc" -eq 0 ] || fail "restore (stdin+stderr /dev/null) exited $rc, want 0"
 [ -d "$ALPHA/src" ] && [ ! -e "$BETA" ] || fail "restore (stdin+stderr /dev/null) did not restore the latest"
 
+step "non-interactive: bare flags and removed forms are usage errors"
+# usage_err DESC NEEDLE ARGS...: exit 2 with stdin and stderr on /dev/null
+# (no picker), and again with stderr in a file that must name NEEDLE.
+usage_err() {
+  local desc=$1 needle=$2; shift 2
+  set +e
+  within "$BIN" "$@" --claude-dir "$CDIR" --claude-json "$CJSON" < /dev/null > /dev/null 2> /dev/null; rc=$?
+  [ "$rc" -eq 2 ] || { set -e; fail "$desc (stdin+stderr /dev/null) exited $rc, want 2"; }
+  within "$BIN" "$@" --claude-dir "$CDIR" --claude-json "$CJSON" < /dev/null > /dev/null 2> "$TMP/ue.err"; rc=$?
+  set -e
+  [ "$rc" -eq 2 ] || fail "$desc (stderr to a file) exited $rc, want 2"
+  grep -q -- "$needle" "$TMP/ue.err" || { cat "$TMP/ue.err" >&2; fail "$desc: stderr lacks '$needle'"; }
+}
+usage_err "bare --from-dir" "--from-dir" --from-dir
+usage_err "bare --to-dir" "--to-dir" --from-dir "$ALPHA" --to-dir
+usage_err "bare --session" "--session" --from-dir "$ALPHA" --to-dir "$BETA" --session
+usage_err "bare --backup" "--backup" restore --backup
+usage_err "list-sessions bare --from-dir" "--from-dir" list-sessions --from-dir
+usage_err "old positional FROM TO" "use --from-dir/--to-dir/--session" "$ALPHA" "$BETA"
+usage_err "--pick" "use --session without a value" --pick
+usage_err "--json before the subcommand" "unexpected argument" --json list-sessions
+
 step "live session guard recognizes a real process (non-UTC machine simulated)"
 # Claude records procStart in UTC; simulate a non-UTC host even when CI is UTC.
 sleep 60 & LIVEPID=$!

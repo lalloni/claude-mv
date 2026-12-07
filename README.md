@@ -8,9 +8,9 @@ live under a slug of the old path, `history.jsonl` and `~/.claude.json` still
 name the old path, and the trust and tool settings are gone. `claude-mv` moves
 the folder and rewrites all of that state, or moves selected sessions from one
 project to another. It is a single static Go binary for darwin
-and linux, usable from a terminal and from inside Claude Code. On a terminal, anything
-you leave out is chosen with a fuzzy picker (see
-[Interactive pickers](#interactive-pickers)).
+and linux, usable from a terminal and from inside Claude Code. Every parameter is a
+flag; on a terminal, a flag you leave out or write without a value is chosen
+with a fuzzy picker (see [Interactive pickers](#interactive-pickers)).
 
 What it touches:
 
@@ -48,7 +48,7 @@ Variables go before the recipe name. Make sure the install directory is on
 Planning is the default and changes nothing:
 
 ```
-$ claude-mv ~/src/old ~/src/new
+$ claude-mv --from-dir ~/src/old --to-dir ~/src/new
 Plan: move Claude state from /Users/me/src/old to /Users/me/src/new
   /Users/me/src/old -> /Users/me/src/new  (1 session(s), 170 B)
 The folder /Users/me/src/old will be moved to /Users/me/src/new.
@@ -58,19 +58,19 @@ Nothing changed. Re-run with --apply to perform it.
 Apply it (prompts `Proceed? [y/N]` on a terminal; add `--yes` to skip):
 
 ```
-$ claude-mv ~/src/old ~/src/new --apply
+$ claude-mv --from-dir ~/src/old --to-dir ~/src/new --apply
 Applied. Backup: 20261201T020026Z
   project dirs written: 1, session files: 1
   rewrites: 1 cwd line(s), 0 history line(s), 0 run record(s), 0 .claude.json key(s)
   folder moved: true
 Resume with: cd /Users/me/src/new && claude --resume
-Undo with: claude-mv restore 20261201T020026Z
+Undo with: claude-mv restore --backup 20261201T020026Z
 ```
 
 If you already renamed the folder yourself, migrate only the state:
 
 ```
-claude-mv ~/src/old ~/src/new --no-mv --apply
+claude-mv --from-dir ~/src/old --to-dir ~/src/new --no-mv --apply
 ```
 
 Undo:
@@ -78,60 +78,69 @@ Undo:
 ```
 claude-mv backups
 claude-mv restore            # picker on a terminal; otherwise the latest apply
-claude-mv restore 20261201T020026Z
+claude-mv restore --backup   # no value: always the picker (terminal only)
+claude-mv restore --backup 20261201T020026Z
 ```
 
-FROM and TO are made absolute, symlinks are resolved, and each existing
+`--from-dir` and `--to-dir` are made absolute, symlinks are resolved, and each existing
 component takes the name stored on disk (so `~/w/gamma` typed for the real
 `~/w/Gamma`, or a differently normalized accented name, finds the project).
 If a directory-mode plan finds no Claude state at all, it warns ("no Claude
 state found for FROM; this only moves the folder"); check the paths. In directory mode TO
 must not already exist and its parent must (with `--no-mv` these folder checks are skipped).
-A FROM named like a subcommand (`restore`, `backups`, `list-sessions`,
-`install-skill`, `version`, `help`) must be passed as `./name`.
 
 ## Commands and flags
 
 | Command | What it does |
 |---|---|
-| `claude-mv [FROM [TO]]` | Print the plan; change nothing. In a terminal FROM and TO are optional and chosen interactively; without one they are required |
-| `claude-mv FROM TO --apply` | Perform it (prompt on a TTY unless `--yes`) |
-| `claude-mv restore [ID] [--force]` | Undo an apply from its backup; moves the folder back too. Without ID: a backup picker in a terminal, the latest backup otherwise or with `--json` |
+| `claude-mv --from-dir DIR --to-dir DIR` | Print the plan; change nothing. A missing or bare `--from-dir`/`--to-dir` opens a picker on a terminal and is a usage error otherwise |
+| `claude-mv --from-dir DIR --to-dir DIR --apply` | Perform it (prompt on a TTY unless `--yes`) |
+| `claude-mv restore [--backup [ID]] [--force]` | Undo an apply from its backup; moves the folder back too. Without `--backup`: a backup picker on a terminal, the latest backup otherwise or with `--json`. Bare `--backup`: the picker on a terminal, usage error otherwise |
 | `claude-mv backups` | List backups, newest first |
-| `claude-mv list-sessions [FROM]` | Id, size, modified time, message count and title (or the first prompt when a session has no title) of FROM's sessions; the first prompt itself is in `--json` only (FROM optional in a terminal) |
+| `claude-mv list-sessions [--from-dir [DIR]]` | Id, size, modified time, message count and title (or the first prompt when a session has no title) of the folder's sessions; the first prompt itself is in `--json` only. A missing or bare `--from-dir` opens the project picker on a terminal |
 | `claude-mv install-skill` | Install the Claude Code skill and slash command |
 | `claude-mv version` / `help` | Version / usage |
 
-Flags for `FROM TO`:
+The subcommand must be the first argument: `claude-mv list-sessions --json`
+works, `claude-mv --json list-sessions` is a usage error. `claude-mv -h` and
+`claude-mv COMMAND -h` (or `--help`) print the usage of that command to stdout
+and exit 0.
+
+Flags of the move command (`claude-mv [flags]`):
 
 | Flag | Meaning |
 |---|---|
+| `--from-dir [DIR]` | Project folder to move from. Bare or missing: project picker (terminal only) |
+| `--to-dir [DIR]` | Destination. Bare or missing: project picker in session mode, a text prompt in directory mode (terminal only) |
+| `--session [ID]` | Session mode: move only this session (repeatable). Bare: multi-select of the folder's sessions (terminal only). Absent: the whole folder moves |
+| `--grep RE` | Session mode: sessions whose first prompt matches RE (case-insensitive); combines with `--session` as a union |
 | `--apply` | Perform the move. Without a TTY, requires `--yes` (exit 2 otherwise) |
 | `--yes` | Skip the confirmation prompt |
-| `--json` | One JSON document on stdout (see below); human text goes to stderr |
 | `--no-mv` | Do not move the folder itself (state only) |
-| `--session ID` | Session mode: move only this session (repeatable) |
-| `--grep RE` | Session mode: sessions whose first prompt matches RE (case-insensitive) |
-| `--pick` | Session mode: choose sessions in a fuzzy multi-select (Tab selects, Enter confirms); needs stdin and stderr to be terminals (exit 2 otherwise and with `--json`) |
+| `--json` | One JSON document on stdout (see below); human text goes to stderr |
 | `--claude-dir DIR` | Claude config directory (default `~/.claude`) |
 | `--claude-json FILE` | Claude state file (default `~/.claude.json`) |
 
 `--claude-dir`, `--claude-json` and `--json` are accepted by `restore`,
-`backups` and `list-sessions` too. `restore` also takes `--force`.
-`install-skill` takes `--scope user|project` (default `user`), `--dir PATH`
-and `--json`. Flags may appear before or after the positional arguments.
+`backups` and `list-sessions` too. `restore` also takes `--backup [ID]` and
+`--force`. `install-skill` takes `--scope user|project` (default `user`),
+`--dir PATH` and `--json`. Flags may appear in any order, as `--flag value` or
+`--flag=value`; each flag except `--session` may appear only once. A value that
+starts with `-` must be written `--flag=value` (otherwise the flag is taken as
+bare, and the next `-...` as a flag); the `--` terminator is not supported.
+There are no positional arguments.
 
 ## Session-level mode
 
-`--session`, `--grep` or `--pick` (combined as a union) move chosen sessions
-from FROM's project to TO's project; the folders themselves are not moved.
-In a terminal, a missing FROM or TO is chosen from the project picker.
+`--session` and `--grep` (combined as a union) move chosen sessions from
+`--from-dir`'s project to `--to-dir`'s project; the folders themselves are not
+moved. Without either flag the whole folder moves.
 
 ```
-claude-mv list-sessions ~/src/a
-claude-mv ~/src/a ~/src/b --session 3f2a... --session 91bc... --apply
-claude-mv ~/src/a ~/src/b --grep 'release notes' --apply
-claude-mv ~/src/a ~/src/b --pick --apply
+claude-mv list-sessions --from-dir ~/src/a
+claude-mv --from-dir ~/src/a --to-dir ~/src/b --session 3f2a... --session 91bc... --apply
+claude-mv --from-dir ~/src/a --to-dir ~/src/b --grep 'release notes' --apply
+claude-mv --from-dir ~/src/a --to-dir ~/src/b --session --apply   # terminal: pick the sessions
 ```
 
 - It moves rather than copies: each session's `<id>.jsonl` and its sidecar
@@ -147,27 +156,31 @@ claude-mv ~/src/a ~/src/b --pick --apply
 
 ## Interactive pickers
 
-Leave something out in a terminal and claude-mv asks for it with a fuzzy
-picker (the [fzf](https://github.com/junegunn/fzf) library, so the usual fzf
-keys apply: type to filter, Up/Down or Ctrl-J/Ctrl-K to move, Tab to select
-in multi-select, Enter to confirm, Esc/Ctrl-C to cancel).
+A flag that is missing (`--from-dir`, `--to-dir`) or bare (written without a
+value: `--from-dir`, `--to-dir`, `--session`, `--backup`) opens the matching
+fuzzy picker in a terminal (the [fzf](https://github.com/junegunn/fzf)
+library, so the usual fzf keys apply: type to filter, Up/Down or
+Ctrl-J/Ctrl-K to move, Tab to select in multi-select, Enter to confirm,
+Esc/Ctrl-C to cancel). A missing `--session` never opens the session picker:
+absent means the whole folder; only a bare `--session` does.
 
-| Missing | Picker |
+| Flag | Picker |
 |---|---|
-| FROM (move command, `list-sessions`, bare `claude-mv`; also when `--session`, `--grep` or `--pick` is given with no FROM) | project picker |
-| the sessions, with `--pick` | multi-select of FROM's sessions |
-| TO in session mode | project picker (FROM excluded; `?` and `missing` projects are not offered, since the folder must exist) |
-| TO in directory mode | a text prompt (`~` is expanded) |
-| backup id for `restore` | backup picker, all backups, newest first |
+| missing or bare `--from-dir` (move command, `list-sessions`, bare `claude-mv`) | project picker |
+| bare `--session` | multi-select of the folder's sessions |
+| missing or bare `--to-dir` in session mode | project picker (the from folder excluded; `?` and `missing` projects are not offered, since the folder must exist) |
+| missing or bare `--to-dir` in directory mode | a text prompt (`~` is expanded) |
+| `--backup` absent or bare, for `restore` | backup picker, all backups, newest first (absent only: the latest backup when there is no terminal or with `--json`) |
 
-When several are missing the order is FROM, then (with `--pick`) the
-sessions, then TO. `restore ID` is never interactive.
+When several are open the order is from folder, then the sessions, then the
+destination. An explicit value (`--backup ID`, `--from-dir DIR`) is never
+interactive.
 
 - **When it opens.** Only when stdin and stderr are both terminals and
   `--json` is not set. A piped stdout does not suppress it. Otherwise a
-  missing parameter is the usual usage error (exit 2), and `restore` without
-  an id restores the latest backup, as before. `--pick` in those cases exits 2
-  (an older release accepted `--pick 2>log`; it now needs a stderr terminal).
+  missing or bare flag is the usual usage error (exit 2) naming the flag;
+  `restore` without `--backup` restores the latest backup, as before, while a
+  bare `--backup` without a terminal is exit 2.
 - **Cancel.** In a picker, Esc, Ctrl-C, Ctrl-D or an empty selection prints
   `Aborted.` to stderr, exits 0 and changes nothing. At the plain-text TO
   prompt (directory mode) only EOF (Ctrl-D) or an empty line does that;
@@ -191,23 +204,30 @@ sessions, then TO. `restore ID` is never interactive.
 - `--apply` without `--yes` when stdin is not a terminal (for example
   `</dev/null`) now exits 2 with "needs an interactive terminal or --yes". It
   used to print the plan, read EOF and exit 0 with `Aborted.`.
-- `--pick` needs both stdin and stderr to be terminals and is rejected
-  (exit 2) otherwise.
+- Every parameter is now a flag. Positional FROM/TO (`claude-mv FROM TO`),
+  `list-sessions FROM`, `restore ID` and `--pick` were removed and are usage
+  errors (exit 2) with a hint: write `--from-dir`/`--to-dir`,
+  `list-sessions --from-dir DIR`, `restore --backup ID`, and a bare `--session`
+  instead of `--pick`. A folder named like a subcommand no longer needs `./`.
+- A flag written without a value (a bare flag) now asks for a picker; without
+  a terminal or with `--json` it is exit 2. Pass `--flag=value` for values
+  starting with `-`.
+- The subcommand must be the first argument.
 - `claude-mv __preview` is an internal helper used by the project picker. It
-  is recognised only in its exact helper form; anything else, such as a FROM
-  named `__preview`, is handled like any other argument.
+  is recognised only in its exact helper form; anything else is a usage error
+  like any other unexpected argument.
 
 ### Manual test checklist
 
 The real picker cannot run headless in `just smoke` (the pty tests in
-`internal/picker` cover the library). Use a throwaway `--claude-dir` /
+`internal/picker` and `main_pty_test.go` cover the library and the real binary). Use a throwaway `--claude-dir` /
 `--claude-json` or a spare account, and check in a terminal:
 
-- bare `claude-mv` (FROM, then TO prompt)
-- `claude-mv list-sessions` (FROM picker, titles shown)
-- `claude-mv OLD --session x` (TO picker, FROM excluded)
-- `claude-mv OLD NEW --pick` (Tab selects several, Enter confirms)
-- `claude-mv restore` (backup picker)
+- bare `claude-mv` (from folder, then the destination prompt)
+- `claude-mv list-sessions --from-dir` (project picker, titles shown)
+- `claude-mv --from-dir OLD --session x --to-dir` (destination picker, OLD excluded)
+- `claude-mv --from-dir OLD --to-dir NEW --session` (Tab selects several, Enter confirms)
+- `claude-mv restore --backup` (backup picker)
 - cancel (Esc) at each step: `Aborted.`, exit 0, nothing changed
 - never a picker: `claude-mv list-sessions </dev/null`, `claude-mv list-sessions --json`, and `claude-mv list-sessions 2>err.log`
 
@@ -231,7 +251,7 @@ Without a home directory (`HOME` unset), every command except `version`,
 
 ## JSON output
 
-Plan (`claude-mv FROM TO --json`, also printed for blocked plans):
+Plan (`claude-mv --from-dir DIR --to-dir DIR --json`, also printed for blocked plans):
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -249,7 +269,7 @@ Apply result (`--apply --yes --json`):
 
 | Field | Meaning |
 |---|---|
-| `backup_id` | Id for `claude-mv restore` |
+| `backup_id` | Id for `claude-mv restore --backup` |
 | `slug_dirs` | Destination project dirs written |
 | `session_files_written` | `.jsonl` files written into them |
 | `cwd_rewrites` | `.jsonl` lines whose `cwd` changed |
@@ -304,7 +324,7 @@ of `{id, size, modified, messages, first_prompt, title}`; `restore --json` is
   (folder renamed back, created dirs removed, files restored, shared files
   undone logically) and says so; exit 1. If a shared file cannot be undone
   exactly, it is left as is and the message says to review, then run
-  `claude-mv restore ID --force`. If the rollback itself fails, the message
+  `claude-mv restore --backup ID --force`. If the rollback itself fails, the message
   says "rollback FAILED" and gives that command.
 - **`restore`.** Verifies against the manifest and puts everything back,
   moving the folder back too, with the shared files undone logically as
@@ -356,20 +376,23 @@ The skill is embedded in the binary and carries its version; re-running
 overwrites it. Then ask Claude to rename a folder, or use `/claude-mv`. Claude
 will:
 
-1. Run `claude-mv FROM TO --json` and summarize the plan, including every
+1. Run `claude-mv --from-dir FROM --to-dir TO --json` and summarize the plan, including every
    blocker and warning.
 2. On exit 3 (the usual case when renaming the folder you are working in), not
-   apply, and instead print the exact `claude-mv FROM TO --apply` command for
-   you to run in a separate terminal after quitting Claude (with the plan's
-   session ids as `--session` flags, never `--grep`, and quoted paths).
+   apply, and instead print the exact `claude-mv --from-dir FROM --to-dir TO --apply` command
+   for you to run in a separate terminal after quitting Claude (with the
+   plan's session ids as repeated `--session ID` flags, never `--grep`, and
+   quoted paths).
 3. On exit 2 or 4, explain and stop.
-4. On exit 0, ask you to confirm, then run `claude-mv FROM TO --apply --yes
-   --json` and report the backup id and resume hint.
+4. On exit 0, ask you to confirm, then run `claude-mv --from-dir FROM --to-dir TO
+   --apply --yes --json` and report the backup id and resume hint.
 5. On exit 1, re-plan and retry once if `.claude.json` changed meanwhile;
    if the rollback failed, show you the `restore --force` command and stop.
 
-Claude has no terminal, so no picker ever opens for it: it always passes explicit FROM, TO and session ids, never uses `--pick`, and uses `--force` on restore only after you
-have reviewed the changed paths.
+Claude has no terminal, so no picker can open for it: it always gives every
+flag an explicit value (never a bare `--from-dir`, `--to-dir`, `--session` or
+`--backup`) and uses `--force` on restore only after you have reviewed the
+changed paths.
 
 ## Development
 
@@ -386,7 +409,9 @@ just install [user] / uninstall [user]
 the real one): plan leaves the tree identical, `--apply --yes --json` moves the
 folder and rewrites state (the sibling-prefix project stays untouched),
 `restore` returns the tree identical to a pre-apply snapshot, then a session
-move, its restore, and `install-skill --dir`.
+move, its restore, `install-skill --dir`, and the non-interactive rules
+(bare flags and the removed positional/`--pick` forms exit 2 without a
+terminal, including with stdin and stderr on `/dev/null`).
 
 Layout:
 
@@ -410,7 +435,7 @@ Go library, pinned in `go.mod` and imported only by `internal/picker/fzf.go`.
 It gives real fzf behavior without needing an `fzf` binary. Its Go API is
 marked experimental upstream, hence the pin and the one-file isolation.
 `github.com/creack/pty` is a test-only dependency (pty tests in
-`internal/picker`). Release builds stay `CGO_ENABLED=0` static binaries for
+`internal/picker` and `main_pty_test.go`). Release builds stay `CGO_ENABLED=0` static binaries for
 darwin and linux, amd64 and arm64. `golang.org/x/term` (terminal detection)
 is the only other non-stdlib import.
 

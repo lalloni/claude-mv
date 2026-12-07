@@ -11,7 +11,8 @@ import (
 
 // TestNoPickerWithDevNull builds the real binary and runs it with stdin and
 // stderr both on /dev/null. /dev/null is a character device but not a
-// terminal, so a missing FROM must be a usage error (exit 2), never a picker.
+// terminal, so a missing or bare flag must be a usage error (exit 2), never a
+// picker.
 func TestNoPickerWithDevNull(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping binary build in short mode")
@@ -34,7 +35,22 @@ func TestNoPickerWithDevNull(t *testing.T) {
 		t.Fatal(err)
 	}
 	flags := []string{"--claude-dir", cdir, "--claude-json", cjson}
-	for _, args := range [][]string{append([]string{"list-sessions"}, flags...), nil} {
+	cases := [][]string{
+		nil,
+		{"list-sessions"},
+		{"list-sessions", "--from-dir"},
+		{"--from-dir"},
+		{"--from-dir", "x", "--to-dir"},
+		{"--from-dir", "x", "--to-dir", "y", "--session"},
+		{"restore", "--backup"},
+		{"--pick"},
+		{"x", "y"},
+	}
+	for _, c := range cases {
+		args := c
+		if c != nil {
+			args = append(append([]string{}, c...), flags...)
+		}
 		in, err := os.Open(os.DevNull)
 		if err != nil {
 			t.Fatal(err)
