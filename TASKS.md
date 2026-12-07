@@ -12,6 +12,18 @@ Open work for claude-mv. Newest first within each section. Design context lives 
   - **Acceptance:** with a patched test hook that appends through an already-open descriptor between the last check and the removal, no data is lost (the appended bytes remain reachable from the trash/quarantine copy and are restored by `restore`); all existing removal, restore, crash-table and interrupt tests stay green; the real-binary scenario (open an fd on a source `.jsonl`, append during a patched sleep before the removal) is reproduced and shown fixed; `just smoke` stays green.
   - **Also verify on Linux** (see the hand-over doc): rename across the same filesystem is the only supported path; refuse or fall back to keeping the folder with a warning if the trash location is on another filesystem.
 
+- [ ] **Session moves leave project memory behind: print a notice** (step 1 of 2, small, do first).
+  - **Problem:** Claude Code's auto-memory (`~/.claude/projects/<slug>/memory/`) belongs to the project folder, not to a session. A session-mode move carries only `<id>.jsonl` and its sidecar folder, so memories written during the moved sessions stay in the source project and are not loaded in the destination project (found when this very session was moved). A directory move already carries `memory/` along (verified by the review's real-binary run).
+  - **Do:** after a successful session-mode apply, print one line such as `N memory file(s) in the source project were created by the moved sessions; they were not moved`, and add a `memory_files_not_moved` count to the result JSON (additive). Detect them by reading the YAML frontmatter `originSessionId` of `<claude-dir>/projects/<source slug>/memory/*.md`.
+  - **Caveat (verified 2026-12-07):** `originSessionId` is **not documented** by Claude Code (neither is `node_type`; only `type` and `modified` are). It is an internal detail that could change. In a scan of 60 real memory files, 57 carried it and 46 of those pointed to sessions whose transcripts no longer exist; whether it means "creator" or "last writer" is unknown. So the feature must be fail-soft: a missing or unparsable field means "nothing detected" and prints nothing, never an error; read at most the first 2 KB of each file; never touch the files.
+  - **Acceptance:** tests with fixture memory files (field present and matching, present but for another session, absent, malformed frontmatter, no `memory/` folder) all behave; the notice never appears for a directory move; JSON field present and `0` when nothing is detected; README documents it.
+
+- [ ] **Opt-in `--with-memory` for session moves** (step 2 of 2, only after the notice has proven useful; depends on the caveat above).
+  - **Do:** a flag that copies (not moves) the memory files identified above, or named explicitly, from the source project's `memory/` to the destination project's `memory/`, appends their index lines to the destination `MEMORY.md` (creating it if absent), skips and reports name collisions, and is covered by the backup so `restore` undoes it.
+  - **Safer variant to consider first:** `--with-memory <file>` naming the files explicitly, which avoids relying on the undocumented `originSessionId` entirely (at the cost of more typing).
+  - **Must not:** run by default; edit existing destination memory files; rewrite the source project's memory or its `MEMORY.md`; fail the move when detection finds nothing.
+  - **Acceptance:** collision, missing-index and unreadable-file cases covered; crash/interrupt tables extended; a test pins the exact frontmatter shape relied on so a format change fails a test instead of silently mis-moving files.
+
 ## Done
 
 (none recorded here yet; see git history.)
