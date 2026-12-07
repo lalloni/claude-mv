@@ -1140,7 +1140,7 @@ func TestRollbackFailureIsTyped(t *testing.T) {
 	if !errors.As(err, &rb) || rb.BackupID != res.BackupID || !errors.Is(err, apply.ErrClaudeJSONChanged) {
 		t.Fatalf("err %v", err)
 	}
-	if !strings.Contains(err.Error(), "rollback FAILED") || !strings.Contains(err.Error(), "claude-mv restore "+res.BackupID+" --force") {
+	if !strings.Contains(err.Error(), "rollback FAILED") || !strings.Contains(err.Error(), "claude-mv restore --backup "+res.BackupID+" --force") {
 		t.Fatalf("message %v", err)
 	}
 }
@@ -1152,7 +1152,7 @@ func TestRollbackNoteCarriesRemedy(t *testing.T) {
 	res, err := applyT(p, w.f.Layout, failAt("rewrite_run_records", "rewrite_run_records", func() {
 		w.f.WriteFile(h, historyLine("/compacted", "x"))
 	}), now)
-	if err == nil || !strings.Contains(err.Error(), "left as is") || !strings.Contains(err.Error(), "review, then `claude-mv restore "+res.BackupID+" --force`") {
+	if err == nil || !strings.Contains(err.Error(), "left as is") || !strings.Contains(err.Error(), "review, then `claude-mv restore --backup "+res.BackupID+" --force`") {
 		t.Fatalf("err %v", err)
 	}
 }

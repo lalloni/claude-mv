@@ -104,6 +104,12 @@ func nonDefault(v, def string) string {
 // paths were not all given explicitly.
 var errNoHome = errors.New("cannot determine the home directory; set HOME or pass both --claude-dir and --claude-json")
 
+// common holds the flags every subcommand accepts.
+type common struct {
+	claudeDir, claudeJSON string
+	json                  bool
+}
+
 func (c common) layout(env Env) (claudestate.Layout, error) {
 	l := claudestate.Layout{ClaudeDir: c.claudeDir, ClaudeJSON: c.claudeJSON}
 	if env.Home == "" && (l.ClaudeDir == "" || l.ClaudeJSON == "") {
@@ -122,20 +128,96 @@ const usage = `Usage:
   claude-mv [--from-dir [DIR]] [--to-dir [DIR]] [--session [ID]]... [--grep RE]
             [--no-mv] [--apply [--yes]] [--json]
             [--claude-dir DIR] [--claude-json FILE]
-  claude-mv restore [ID] [--force]
-  claude-mv backups [--json]
-  claude-mv list-sessions [FROM] [--json]
+  claude-mv restore [--backup [ID]] [--force] [--json]
+            [--claude-dir DIR] [--claude-json FILE]
+  claude-mv backups [--json] [--claude-dir DIR] [--claude-json FILE]
+  claude-mv list-sessions [--from-dir [DIR]] [--json]
+            [--claude-dir DIR] [--claude-json FILE]
   claude-mv install-skill [--scope user|project] [--dir PATH] [--json]
   claude-mv version
   claude-mv help
 
 Without --apply, claude-mv only prints the plan and changes nothing.
-A missing or value-less --from-dir/--to-dir, a bare --session, and a missing
-list-sessions FROM or restore ID are allowed only on a terminal: when stdin and
-stderr are terminals and --json is not set, a fuzzy picker opens for them.
+A missing or value-less --from-dir/--to-dir/--session/--backup means a
+fuzzy picker opens when stdin and stderr are terminals and --json is not set;
+otherwise it is a usage error (restore without --backup restores the latest).
 Without --session or --grep the whole folder moves. A value that starts with -
 must be written --flag=value.
 `
+
+// flagHelp is the one-line description of each flag, for command help.
+var flagHelp = map[string]string{
+	"from-dir":    "project directory to move or list from (no value: pick it)",
+	"to-dir":      "destination directory (no value: pick it)",
+	"session":     "session id to move, repeatable (no value: pick sessions)",
+	"grep":        "also select sessions whose text matches this regexp",
+	"no-mv":       "do not rename the folder, only update Claude state",
+	"apply":       "perform the move (default: only print the plan)",
+	"yes":         "with --apply, do not ask for confirmation",
+	"backup":      "backup id to restore (no value: pick; absent: the latest)",
+	"force":       "restore even if files changed since the apply",
+	"scope":       "install for the user (~/.claude) or the project (git root); default user",
+	"dir":         "base directory to install under (overrides --scope)",
+	"json":        "machine-readable JSON on stdout",
+	"claude-dir":  "Claude config directory (default ~/.claude)",
+	"claude-json": "Claude state file (default ~/.claude.json)",
+}
+
+// cmdUsage is the usage text of a subcommand, generated from its flag table.
+func cmdUsage(name string, specs []flagSpec) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Usage:\n  claude-mv %s [flags]\n\nFlags:\n", name)
+	for _, sp := range specs {
+		flag := "--" + sp.Name
+		switch sp.Kind {
+		case kindValue:
+			flag += " VALUE"
+		case kindOptValue:
+			flag += " [VALUE]"
+		}
+		fmt.Fprintf(&b, "  %-24s %s\n", flag, flagHelp[sp.Name])
+	}
+	b.WriteString("  -h, --help               show this help\n")
+	return b.String()
+}
+
+// parseCmd parses a subcommand's flags. It returns a non-negative exit code
+// when the command is done: help goes to stdout (0), a usage error to stderr
+// with the command's usage (2). posHint replaces the parser's generic hint
+// for a stray argument.
+func parseCmd(name string, specs []flagSpec, posHint string, args []string, stdout, stderr io.Writer) (*parsedFlags, int) {
+	pf, err := parseFlags(specs, args)
+	if err == nil {
+		return pf, -1
+	}
+	if errors.Is(err, errHelp) {
+		fmt.Fprint(stdout, cmdUsage(name, specs))
+		return nil, 0
+	}
+	msg := err.Error()
+	var ue *usageError
+	if errors.As(err, &ue) {
+		if strings.HasPrefix(ue.Msg, "unexpected argument") {
+			ue = &usageError{Msg: ue.Msg, Hint: posHint}
+		}
+		msg = ue.Full()
+	}
+	return nil, cmdUsageErr(stderr, name, specs, msg)
+}
+
+// cmdUsageErr reports a usage mistake of a subcommand: exit 2.
+func cmdUsageErr(stderr io.Writer, name string, specs []flagSpec, msg string) int {
+	fmt.Fprintf(stderr, "claude-mv: %s\n\n%s", msg, cmdUsage(name, specs))
+	return 2
+}
+
+// commonFrom reads the shared flags.
+func commonFrom(pf *parsedFlags) common {
+	c := common{json: pf.Flag("json")}
+	c.claudeDir, _ = pf.Value("claude-dir")
+	c.claudeJSON, _ = pf.Value("claude-json")
+	return c
+}
 
 // Run executes the CLI and returns the process exit code.
 func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, env Env) int {
@@ -147,6 +229,12 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, env Env) int 
 	if len(args) == 0 {
 		return runMove(args, in, stdout, stderr, env)
 	}
+	// Only the exact helper shape is the hidden helper; any other __preview
+	// falls through to the move command, which rejects it as an unexpected
+	// argument.
+	if args[0] == previewCmdName && isPreviewShape(args) {
+		return runPreview(args[1:], stdout, env)
+	}
 	switch args[0] {
 	case "version":
 		fmt.Fprintf(stdout, "claude-mv %s\n", env.Version)
@@ -154,12 +242,6 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, env Env) int 
 	case "help":
 		fmt.Fprint(stdout, usage)
 		return 0
-	case previewCmdName:
-		// Only the exact helper shape is the hidden helper; anything else
-		// is an ordinary FROM and gets normal handling.
-		if isPreviewShape(args) {
-			return runPreview(args[1:], stdout, env)
-		}
 	case "restore":
 		return runRestore(args[1:], stdout, stderr, env)
 	case "backups":
@@ -204,9 +286,7 @@ func runMove(args []string, in *bufio.Reader, stdout, stderr io.Writer, env Env)
 	if err != nil {
 		return moveUsage(stderr, err.Error())
 	}
-	c := common{json: pf.Flag("json")}
-	c.claudeDir, _ = pf.Value("claude-dir")
-	c.claudeJSON, _ = pf.Value("claude-json")
+	c := commonFrom(pf)
 	doApply, yes, noMv := pf.Flag("apply"), pf.Flag("yes"), pf.Flag("no-mv")
 	grep, _ := pf.Value("grep")
 	from, haveFrom := pf.Value("from-dir")
@@ -222,11 +302,11 @@ func runMove(args []string, in *bufio.Reader, stdout, stderr io.Writer, env Env)
 	if !env.interactive(c.json) {
 		switch {
 		case !haveFrom:
-			return moveUsage(stderr, "--from-dir is required (or run in a terminal to choose it)")
+			return moveUsage(stderr, "--from-dir is required (or, at a terminal without --json, choose it)")
 		case pickIDs:
-			return moveUsage(stderr, "--session needs a session id (or run in a terminal to choose sessions)")
+			return moveUsage(stderr, "--session needs a session id (or, at a terminal without --json, choose it)")
 		case !haveTo:
-			return moveUsage(stderr, "--to-dir is required (or run in a terminal to choose it)")
+			return moveUsage(stderr, "--to-dir is required (or, at a terminal without --json, choose it)")
 		}
 	}
 	if grep != "" {
@@ -431,17 +511,36 @@ func listDir(dir, label string) ([]claudestate.SessionInfo, error) {
 	return ss, err
 }
 
+func listSpecs() []flagSpec {
+	return append([]flagSpec{{Name: "from-dir", Kind: kindOptValue}}, commonSpecs()...)
+}
+
+func restoreSpecs() []flagSpec {
+	return append([]flagSpec{
+		{Name: "backup", Kind: kindOptValue},
+		{Name: "force", Kind: kindBool},
+	}, commonSpecs()...)
+}
+
+func backupsSpecs() []flagSpec { return commonSpecs() }
+
+func installSkillSpecs() []flagSpec {
+	return []flagSpec{
+		{Name: "scope", Kind: kindValue},
+		{Name: "dir", Kind: kindValue},
+		{Name: "json", Kind: kindBool},
+	}
+}
+
 func runListSessions(args []string, stdout, stderr io.Writer, env Env) int {
-	fs := newFlagSet("list-sessions", stderr)
-	var c common
-	c.register(fs)
-	pos, code := parseArgs(fs, args, stdout, stderr, usage)
+	pf, code := parseCmd("list-sessions", listSpecs(), "use --from-dir DIR", args, stdout, stderr)
 	if code >= 0 {
 		return code
 	}
-	if len(pos) > 1 || (len(pos) == 0 && !env.interactive(c.json)) {
-		fmt.Fprintf(stderr, "claude-mv: list-sessions needs FROM\n\n%s", usage)
-		return 2
+	c := commonFrom(pf)
+	from, haveFrom := pf.Value("from-dir")
+	if !haveFrom && !env.interactive(c.json) {
+		return cmdUsageErr(stderr, "list-sessions", listSpecs(), "--from-dir is required (or, at a terminal without --json, choose it)")
 	}
 	l, err := c.layout(env)
 	if err != nil {
@@ -449,8 +548,8 @@ func runListSessions(args []string, stdout, stderr io.Writer, env Env) int {
 		return 2
 	}
 	var ss []claudestate.SessionInfo
-	if len(pos) == 1 {
-		ss, err = listFor(pos[0], l)
+	if haveFrom {
+		ss, err = listFor(from, l)
 	} else {
 		var p claudestate.ProjectInfo
 		if p, err = chooseProject(env, l, stderr, "FROM", "", false); err != nil {
@@ -473,17 +572,11 @@ func runListSessions(args []string, stdout, stderr io.Writer, env Env) int {
 }
 
 func runBackups(args []string, stdout, stderr io.Writer, env Env) int {
-	fs := newFlagSet("backups", stderr)
-	var c common
-	c.register(fs)
-	pos, code := parseArgs(fs, args, stdout, stderr, usage)
+	pf, code := parseCmd("backups", backupsSpecs(), "backups takes no arguments", args, stdout, stderr)
 	if code >= 0 {
 		return code
 	}
-	if len(pos) != 0 {
-		fmt.Fprintf(stderr, "claude-mv: backups takes no arguments\n\n%s", usage)
-		return 2
-	}
+	c := commonFrom(pf)
 	l, err := c.layout(env)
 	if err != nil {
 		fmt.Fprintf(stderr, "claude-mv: %v\n", err)
@@ -503,28 +596,23 @@ func runBackups(args []string, stdout, stderr io.Writer, env Env) int {
 }
 
 func runRestore(args []string, stdout, stderr io.Writer, env Env) int {
-	fs := newFlagSet("restore", stderr)
-	var c common
-	c.register(fs)
-	var force bool
-	fs.BoolVar(&force, "force", false, "restore even if files changed since the apply")
-	pos, code := parseArgs(fs, args, stdout, stderr, usage)
+	pf, code := parseCmd("restore", restoreSpecs(), "use --backup ID", args, stdout, stderr)
 	if code >= 0 {
 		return code
 	}
-	if len(pos) > 1 {
-		fmt.Fprintf(stderr, "claude-mv: restore takes at most one backup id\n\n%s", usage)
-		return 2
+	c := commonFrom(pf)
+	force := pf.Flag("force")
+	id, haveID := pf.Value("backup")
+	pick := pf.Bare("backup")
+	if pick && !env.interactive(c.json) {
+		return cmdUsageErr(stderr, "restore", restoreSpecs(), "--backup needs a backup id (or, at a terminal without --json, choose it)")
 	}
 	l, err := c.layout(env)
 	if err != nil {
 		fmt.Fprintf(stderr, "claude-mv: %v\n", err)
 		return 2
 	}
-	var id string
-	if len(pos) == 1 {
-		id = pos[0]
-	} else {
+	if !haveID {
 		ms, err := backup.List(l)
 		if err != nil {
 			fmt.Fprintf(stderr, "claude-mv: %v\n", err)
@@ -566,14 +654,14 @@ func runRestore(args []string, stdout, stderr io.Writer, env Env) int {
 	var shared *backup.SharedUndoError
 	switch {
 	case errors.As(err, &shared):
-		fmt.Fprintf(stderr, "claude-mv: cannot undo the apply's changes to %s: %s.\nNothing was restored. To restore it byte-for-byte from the backup (losing every change made to it since the apply), re-run: claude-mv restore %s --force\n", shared.Path, shared.Reason, id)
+		fmt.Fprintf(stderr, "claude-mv: cannot undo the apply's changes to %s: %s.\nNothing was restored. To restore it byte-for-byte from the backup (losing every change made to it since the apply), re-run: claude-mv restore --backup %s --force\n", shared.Path, shared.Reason, id)
 		return 1
 	case errors.As(err, &mod):
 		fmt.Fprintf(stderr, "claude-mv: files changed since the apply:\n")
 		for _, p := range mod.Paths {
 			fmt.Fprintf(stderr, "  %s\n", p)
 		}
-		fmt.Fprintf(stderr, "Restoring would discard those changes. Review them, then re-run with --force: claude-mv restore %s --force\n", id)
+		fmt.Fprintf(stderr, "Restoring would discard those changes. Review them, then re-run with --force: claude-mv restore --backup %s --force\n", id)
 		return 1
 	case err != nil:
 		fmt.Fprintf(stderr, "claude-mv: %v\n", err)
@@ -588,20 +676,16 @@ func runRestore(args []string, stdout, stderr io.Writer, env Env) int {
 }
 
 func runInstallSkill(args []string, stdout, stderr io.Writer, env Env) int {
-	fs := newFlagSet("install-skill", stderr)
-	var scope, dir string
-	var asJSON bool
-	fs.StringVar(&scope, "scope", "user", "install for the user (~/.claude) or the project (git root)")
-	fs.StringVar(&dir, "dir", "", "base directory to install under (overrides --scope)")
-	fs.BoolVar(&asJSON, "json", false, "machine-readable JSON on stdout")
-	pos, code := parseArgs(fs, args, stdout, stderr, usage)
+	pf, code := parseCmd("install-skill", installSkillSpecs(), "install-skill takes no arguments", args, stdout, stderr)
 	if code >= 0 {
 		return code
 	}
-	if len(pos) != 0 {
-		fmt.Fprintf(stderr, "claude-mv: install-skill takes no arguments\n\n%s", usage)
-		return 2
+	asJSON := pf.Flag("json")
+	scope, ok := pf.Value("scope")
+	if !ok {
+		scope = string(skill.ScopeUser)
 	}
+	dir, _ := pf.Value("dir")
 	if scope != string(skill.ScopeUser) && scope != string(skill.ScopeProject) {
 		fmt.Fprintf(stderr, "claude-mv: invalid --scope %q (want user or project)\n", scope)
 		return 2

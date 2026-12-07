@@ -3,7 +3,6 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
-	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -202,7 +201,7 @@ func TestRestoreCommand(t *testing.T) {
 	// explicit id after a second apply
 	w.now = w.now.Add(time.Minute)
 	w.run("--from-dir", w.from, "--to-dir", w.to, "--apply", "--yes")
-	if code, _, e := w.run("restore", "20261130T180100Z"); code != 0 {
+	if code, _, e := w.run("restore", "--backup", "20261130T180100Z"); code != 0 {
 		t.Fatal(e)
 	}
 	if !exists(w.from) {
@@ -242,11 +241,11 @@ func TestBackupsCommandJSON(t *testing.T) {
 
 func TestListSessionsOutput(t *testing.T) {
 	w := newSessionWorld(t)
-	code, out, _ := w.run("list-sessions", w.from)
+	code, out, _ := w.run("list-sessions", "--from-dir", w.from)
 	if code != 0 || !strings.Contains(out, "s1") || !strings.Contains(out, "prompt s2") {
 		t.Fatalf("code=%d out=%s", code, out)
 	}
-	code, out, _ = w.run("list-sessions", w.from, "--json")
+	code, out, _ = w.run("list-sessions", "--from-dir", w.from, "--json")
 	var got []map[string]any
 	if code != 0 || json.Unmarshal([]byte(out), &got) != nil || len(got) != 3 || got[0]["id"] != "s1" {
 		t.Fatalf("code=%d out=%s", code, out)
@@ -274,7 +273,7 @@ func TestSessionModeFlagsSelectUnion(t *testing.T) {
 
 func TestUsageErrors(t *testing.T) {
 	w := newWorld(t)
-	for _, args := range [][]string{{w.from}, {"--from-dir", w.from}, {"--from-dir", w.from, "--to-dir", w.to, "--bogus"}, {"list-sessions"}, {"restore", "a", "b"}, {"backups", "x"}, {}} {
+	for _, args := range [][]string{{w.from}, {"--from-dir", w.from}, {"--from-dir", w.from, "--to-dir", w.to, "--bogus"}, {"list-sessions"}, {"list-sessions", w.from}, {"restore", "a"}, {"restore", "a", "b"}, {"backups", "x"}, {"install-skill", "x"}, {"bogus"}, {}} {
 		code, out, errs := w.run(args...)
 		if code != 2 || errs == "" || out != "" {
 			t.Fatalf("%v code=%d out=%q err=%q", args, code, out, errs)
@@ -323,35 +322,6 @@ func TestLiveHintSessionModeKeepsRequest(t *testing.T) {
 	want := "claude-mv --from-dir " + w.from + " --to-dir " + w.to + " --session s1 --no-mv --apply"
 	if code != 3 || !strings.Contains(out, want) {
 		t.Fatalf("code=%d out=%s", code, out)
-	}
-}
-
-func TestReorder(t *testing.T) {
-	newFS := func() *flag.FlagSet {
-		fs := flag.NewFlagSet("t", flag.ContinueOnError)
-		fs.Bool("apply", false, "")
-		fs.String("grep", "", "")
-		fs.String("session", "", "")
-		return fs
-	}
-	tests := []struct {
-		name string
-		in   []string
-		want []string
-	}{
-		{"bool after", []string{"a", "b", "--apply"}, []string{"--apply", "--", "a", "b"}},
-		{"bool before", []string{"--apply", "a", "b"}, []string{"--apply", "--", "a", "b"}},
-		{"terminator", []string{"--apply", "--", "--x", "-y"}, []string{"--apply", "--", "--x", "-y"}},
-		{"flag=value", []string{"a", "--grep=x y", "b"}, []string{"--grep=x y", "--", "a", "b"}},
-		{"value starts with dash", []string{"a", "--grep", "-v", "b"}, []string{"--grep", "-v", "--", "a", "b"}},
-		{"lone dash positional", []string{"-", "a"}, []string{"--", "-", "a"}},
-		{"repeatable", []string{"a", "--session", "1", "b", "--session", "2"}, []string{"--session", "1", "--session", "2", "--", "a", "b"}},
-	}
-	for _, tc := range tests {
-		got := reorder(newFS(), tc.in)
-		if strings.Join(got, "\x00") != strings.Join(tc.want, "\x00") {
-			t.Errorf("%s: got %q want %q", tc.name, got, tc.want)
-		}
 	}
 }
 
@@ -592,7 +562,7 @@ func TestEmptyHomeNeedsExplicitPaths(t *testing.T) {
 			Cwd: func() (string, error) { return w.base, nil }}
 		return Run(args, strings.NewReader(""), &out, &errb, env), errb.String()
 	}
-	for _, args := range [][]string{{"--from-dir", w.from, "--to-dir", w.to}, {"restore"}, {"backups"}, {"list-sessions", w.from}, {"--from-dir", w.from, "--to-dir", w.to, "--claude-dir", w.f.Layout.ClaudeDir}} {
+	for _, args := range [][]string{{"--from-dir", w.from, "--to-dir", w.to}, {"restore"}, {"backups"}, {"list-sessions", "--from-dir", w.from}, {"--from-dir", w.from, "--to-dir", w.to, "--claude-dir", w.f.Layout.ClaudeDir}} {
 		if code, errs := run(args...); code != 2 || !strings.Contains(errs, "home directory") {
 			t.Errorf("%v: code=%d err=%s", args, code, errs)
 		}
@@ -619,7 +589,7 @@ func TestRestoreOlderChainedBackupExplainsCauseAndHint(t *testing.T) {
 	if err != nil || len(ms) != 2 {
 		t.Fatalf("backups=%v err=%v", ms, err)
 	}
-	code, _, errs := w.run("restore", ms[1].ID, "--force")
+	code, _, errs := w.run("restore", "--backup", ms[1].ID, "--force")
 	if code != 1 || !strings.Contains(errs, "neither "+w.from+" nor "+w.to) ||
 		!strings.Contains(errs, "if a later move superseded this backup, restore the newer backup first") {
 		t.Fatalf("code=%d err=%s", code, errs)
@@ -784,8 +754,7 @@ func TestFollowUpCommandRoundTrips(t *testing.T) {
 }
 
 func TestApplyFailureHintUsesBackupFlag(t *testing.T) {
-	// The restore command itself takes --backup only once Task 3 lands; this
-	// pins the hint text the move command prints. (The first line is the
+	// Pins the hint text the move command prints. (The first line is the
 	// apply engine's own error text, which this command does not rewrite.)
 	err := &apply.RollbackError{Cause: os.ErrPermission, Err: os.ErrPermission, BackupID: "20261130T180000Z"}
 	var out, errb bytes.Buffer

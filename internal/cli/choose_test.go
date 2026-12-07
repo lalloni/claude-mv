@@ -295,7 +295,7 @@ func TestPreviewOnlyDispatchesForExactHelperShape(t *testing.T) {
 
 func TestUsageMarksPickerArgumentsOptional(t *testing.T) {
 	code, out, _ := run("help")
-	for _, want := range []string{"claude-mv [--from-dir [DIR]]", "list-sessions [FROM]", "restore [ID]", "fuzzy picker opens", "--json is not set"} {
+	for _, want := range []string{"claude-mv [--from-dir [DIR]]", "list-sessions [--from-dir [DIR]]", "restore [--backup [ID]]", "fuzzy picker opens", "--json is not set"} {
 		if code != 0 || !strings.Contains(out, want) {
 			t.Fatalf("usage lacks %q:\n%s", want, out)
 		}

@@ -65,7 +65,8 @@ func TestInstallSkillInvalidScopeExits2(t *testing.T) {
 }
 
 func TestInstallSkillRejectsPositionals(t *testing.T) {
-	if code, _, _ := runSkill(t, t.TempDir(), t.TempDir(), "extra"); code != 2 {
-		t.Fatalf("code=%d", code)
+	code, _, errs := runSkill(t, t.TempDir(), t.TempDir(), "extra")
+	if code != 2 || !strings.Contains(errs, `unexpected argument "extra"`) {
+		t.Fatalf("code=%d err=%q", code, errs)
 	}
 }

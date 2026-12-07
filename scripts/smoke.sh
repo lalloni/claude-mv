@@ -103,7 +103,7 @@ grep -q "\"cwd\":\"$BETA\"" "$CDIR/sessions/$DEADPID.json" || fail "run record c
 CM backups > "$TMP/backups.out"; grep -q "$BID" "$TMP/backups.out" || fail "backup $BID not listed"
 
 step "restore"
-CM restore "$BID" > /dev/null || fail "restore failed"
+CM restore --backup "$BID" > /dev/null || fail "restore failed"
 same_as_snap "after restore"
 
 step "session mode (--session s1 into gamma)"
@@ -117,7 +117,7 @@ GSLUG="$CDIR/projects/$(slug "$GAMMA")"
 grep -q "\"cwd\":\"$GAMMA\"" "$GSLUG/s1.jsonl" || fail "cwd not rewritten for moved session"
 [ -d "$ALPHA" ] || fail "session mode moved the folder"
 SID=$(sed -n 's/.*"backup_id": "\([^"]*\)".*/\1/p' "$TMP/sess.json")
-CM restore "$SID" > /dev/null || fail "session restore failed"
+CM restore --backup "$SID" > /dev/null || fail "session restore failed"
 same_as_snap "after session restore"
 
 step "restore keeps later Claude edits (history line, new .claude.json project)"
@@ -127,7 +127,7 @@ set +e; CM --from-dir "$ALPHA" --to-dir "$BETA" --apply --yes --json > "$TMP/app
 B2=$(sed -n 's/.*"backup_id": "\([^"]*\)".*/\1/p' "$TMP/apply2.json")
 printf '{"display":"later","project":"%s","sessionId":"g2"}\n' "$GAMMA" >> "$CDIR/history.jsonl"
 sed 's|"projects": {|"projects": {"/later/trusted": {"hasTrustDialogAccepted": true},|' "$CJSON" > "$TMP/cj.new" && cat "$TMP/cj.new" > "$CJSON"
-CM restore "$B2" > /dev/null 2> "$TMP/restore2.err" || { cat "$TMP/restore2.err" >&2; fail "plain restore refused after normal Claude activity"; }
+CM restore --backup "$B2" > /dev/null 2> "$TMP/restore2.err" || { cat "$TMP/restore2.err" >&2; fail "plain restore refused after normal Claude activity"; }
 grep -q '"display":"later"' "$CDIR/history.jsonl" || fail "restore dropped a later history line"
 grep -q '"/later/trusted"' "$CJSON" || fail "restore dropped a later .claude.json project"
 grep -q "\"$ALPHA\": {" "$CJSON" && ! grep -q "\"$BETA\"" "$CJSON" || fail ".claude.json keys not moved back"
@@ -137,11 +137,11 @@ grep -q "\"project\":\"$ALPHA\"" "$CDIR/history.jsonl" || fail "history lines no
 step "non-interactive: no picker without a terminal"
 set +e; CM list-sessions < /dev/null > "$TMP/ls.out" 2> "$TMP/ls.err"; rc=$?; set -e
 [ "$rc" -eq 2 ] || fail "list-sessions with no FROM exited $rc, want 2"
-grep -q "needs FROM" "$TMP/ls.err" || fail "list-sessions with no FROM lacks 'needs FROM'"
+grep -q -- "--from-dir is required" "$TMP/ls.err" || fail "list-sessions with no --from-dir lacks '--from-dir is required'"
 set +e; CM list-sessions --json < /dev/null > "$TMP/ls.out" 2> "$TMP/ls.err"; rc=$?; set -e
 [ "$rc" -eq 2 ] || fail "list-sessions --json with no FROM exited $rc, want 2"
-grep -q "needs FROM" "$TMP/ls.err" || fail "list-sessions --json with no FROM lacks 'needs FROM'"
-CM list-sessions "$ALPHA" --json < /dev/null | grep -q '"title"' || fail "list-sessions --json lacks a title key"
+grep -q -- "--from-dir is required" "$TMP/ls.err" || fail "list-sessions --json with no --from-dir lacks '--from-dir is required'"
+CM list-sessions --from-dir "$ALPHA" --json < /dev/null | grep -q '"title"' || fail "list-sessions --json lacks a title key"
 sleep 1
 CM --from-dir "$ALPHA" --to-dir "$BETA" --apply --yes --json > /dev/null 2>&1 < /dev/null || fail "apply for restore-latest failed"
 CM restore < /dev/null > /dev/null 2> "$TMP/rl.err" || { cat "$TMP/rl.err" >&2; fail "restore with no id and no terminal failed"; }

@@ -157,7 +157,7 @@ func printResult(w io.Writer, r *apply.Result) {
 		r.CwdRewrites, r.HistoryRewrites, r.RunRecordRewrites, r.KeyMoves)
 	fmt.Fprintf(w, "  folder moved: %v\n", r.FolderMoved)
 	fmt.Fprintf(w, "Resume with: %s\n", r.ResumeHint)
-	fmt.Fprintf(w, "Undo with: claude-mv restore %s\n", r.BackupID)
+	fmt.Fprintf(w, "Undo with: claude-mv restore --backup %s\n", r.BackupID)
 }
 
 type backupView struct {

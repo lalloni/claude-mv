@@ -66,7 +66,7 @@ func TestListSessionsNoTTYStillUsageError2NeverCallsPicker(t *testing.T) {
 	w, _ := newPickWorld(t)
 	fake := &picker.Fake{Select: []int{0}}
 	code, _, errs := w.runWith(fake, false, "list-sessions")
-	if code != 2 || !strings.Contains(errs, "list-sessions needs FROM") || len(fake.Calls) != 0 {
+	if code != 2 || !strings.Contains(errs, "--from-dir is required") || len(fake.Calls) != 0 {
 		t.Fatalf("code=%d calls=%d err=%s", code, len(fake.Calls), errs)
 	}
 	code, _, errs = w.runWith(fake, false, "--from-dir", w.from)
@@ -79,7 +79,7 @@ func TestListSessionsJSONNeverCallsPicker(t *testing.T) {
 	w, _ := newPickWorld(t)
 	fake := &picker.Fake{Select: []int{0}}
 	code, _, errs := w.runWith(fake, true, "list-sessions", "--json")
-	if code != 2 || !strings.Contains(errs, "list-sessions needs FROM") || len(fake.Calls) != 0 {
+	if code != 2 || !strings.Contains(errs, "--from-dir is required") || len(fake.Calls) != 0 {
 		t.Fatalf("code=%d calls=%d err=%s", code, len(fake.Calls), errs)
 	}
 }
@@ -172,7 +172,7 @@ func (s *secondAborts) Pick(items []picker.Item, o picker.Options) ([]int, error
 
 func TestListSessionsJSONHasAdditiveTitleField(t *testing.T) {
 	w := newWorld(t)
-	code, out, errs := w.run("list-sessions", w.from, "--json")
+	code, out, errs := w.run("list-sessions", "--from-dir", w.from, "--json")
 	if code != 0 {
 		t.Fatalf("code=%d err=%s", code, errs)
 	}
@@ -198,7 +198,7 @@ func TestListSessionsHumanShowsTitleColumn(t *testing.T) {
 	if err := os.WriteFile(path, b, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	code, out, errs := w.run("list-sessions", w.from)
+	code, out, errs := w.run("list-sessions", "--from-dir", w.from)
 	if code != 0 || !strings.Contains(out, "TITLE") || !strings.Contains(out, "Fancy Title") {
 		t.Fatalf("code=%d out=%s err=%s", code, out, errs)
 	}
@@ -489,7 +489,7 @@ func TestRestoreWithIDNeverCallsPicker(t *testing.T) {
 		t.Fatal(e)
 	}
 	fake := &picker.Fake{Select: []int{0}}
-	code, _, errs := w.runWith(fake, true, "restore", "20261130T180000Z")
+	code, _, errs := w.runWith(fake, true, "restore", "--backup", "20261130T180000Z")
 	if code != 0 || len(fake.Calls) != 0 || !exists(w.from) {
 		t.Fatalf("code=%d calls=%d err=%s", code, len(fake.Calls), errs)
 	}
@@ -772,7 +772,7 @@ func TestMoveMissingFromDirNonInteractiveExits2NamesFlag(t *testing.T) {
 	} {
 		fake := &picker.Fake{Select: []int{0}}
 		code, out, errs := w.runWith(fake, false, args...)
-		want := "claude-mv: --from-dir is required (or run in a terminal to choose it)\n"
+		want := "claude-mv: --from-dir is required (or, at a terminal without --json, choose it)\n"
 		if code != 2 || out != "" || !strings.HasPrefix(errs, want) || !strings.Contains(errs, "Usage:") || len(fake.Calls) != 0 {
 			t.Fatalf("%v: code=%d calls=%d out=%q err=%q", args, code, len(fake.Calls), out, errs)
 		}
@@ -794,7 +794,7 @@ func TestMoveMissingToDirNonInteractiveExits2NamesFlag(t *testing.T) {
 		fake := &picker.Fake{Select: []int{0}}
 		w.stdin = w.to + "\n" // never read: no prompt without a terminal
 		code, out, errs := w.runWith(fake, false, args...)
-		want := "claude-mv: --to-dir is required (or run in a terminal to choose it)\n"
+		want := "claude-mv: --to-dir is required (or, at a terminal without --json, choose it)\n"
 		if code != 2 || out != "" || !strings.HasPrefix(errs, want) || !strings.Contains(errs, "Usage:") || len(fake.Calls) != 0 {
 			t.Fatalf("%v: code=%d calls=%d out=%q err=%q", args, code, len(fake.Calls), out, errs)
 		}
@@ -831,7 +831,7 @@ func TestMoveBareFromDirOpensProjectPicker(t *testing.T) {
 		fake := &picker.Fake{Select: []int{0}}
 		code, out, errs := w.runWith(fake, true, bare, "--to-dir", to)
 		if code != 0 || len(fake.Calls) != 1 || fake.Calls[0].Opts.Prompt != "FROM> " || fake.Calls[0].Opts.Multi {
-			t.Fatalf("%s: code=%d calls=%d err=%s", bare, len(fake.Calls), code, errs)
+			t.Fatalf("%s: code=%d calls=%d err=%s", bare, code, len(fake.Calls), errs)
 		}
 		if !strings.Contains(errs, "FROM: "+w.from) || !strings.Contains(out, "Plan: move Claude state from "+w.from+" to "+to) {
 			t.Fatalf("%s: out=%s err=%s", bare, out, errs)

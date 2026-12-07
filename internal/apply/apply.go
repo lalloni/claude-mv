@@ -112,7 +112,7 @@ type RollbackError struct {
 }
 
 func (e *RollbackError) Error() string {
-	return fmt.Sprintf("%v; rollback FAILED: %v (backup %s is kept: review, then run `claude-mv restore %s --force`)", e.Cause, e.Err, e.BackupID, e.BackupID)
+	return fmt.Sprintf("%v; rollback FAILED: %v (backup %s is kept: review, then run `claude-mv restore --backup %s --force`)", e.Cause, e.Err, e.BackupID, e.BackupID)
 }
 
 // Unwrap exposes the cause and the rollback error.
@@ -336,7 +336,7 @@ func (a *applier) rollback(cause error) (*Result, error) {
 	rep, rerr := backup.RestoreWith(a.l, a.id, backup.RestoreOptions{Force: true, KeepShared: true})
 	note := ""
 	if len(rep.Notes) > 0 {
-		note = fmt.Sprintf(" (note: %s; review, then `claude-mv restore %s --force`)", strings.Join(rep.Notes, "; "), a.id)
+		note = fmt.Sprintf(" (note: %s; review, then `claude-mv restore --backup %s --force`)", strings.Join(rep.Notes, "; "), a.id)
 	}
 	if rerr != nil {
 		return a.res, &RollbackError{Cause: fmt.Errorf("%w%s", cause, note), Err: rerr, BackupID: a.id}
