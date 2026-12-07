@@ -196,15 +196,41 @@ func TestSkillSaysPickersAreInteractiveOnly(t *testing.T) {
 	}
 }
 
-func TestSkillUnchangedForRestoreLatest(t *testing.T) {
-	s, _ := rendered(t)
+func TestSkillUndoPrefersExplicitBackup(t *testing.T) {
+	s, c := rendered(t)
 	for _, frag := range []string{
-		"`claude-mv restore` undoes the latest apply",
-		"when run without a terminal",
 		"confirm with the user first",
 		"Add `--force` only after the user has reviewed it and confirmed",
 		"Never run `--force` without their confirmation",
+		"Backups are never deleted automatically",
+		"claude-mv backups --json",
+		"id, mode, from -> to and whether it is `applied`",
+		"never plain `claude-mv restore`",
+		"`claude-mv restore --backup ID`",
+		"may already be restored",
 	} {
+		if !strings.Contains(s, frag) {
+			t.Errorf("SKILL.md missing %q", frag)
+		}
+	}
+	if strings.Contains(s, "`claude-mv restore` undoes the latest apply") {
+		t.Error("SKILL.md still tells Claude to run plain restore")
+	}
+	if strings.Contains(c, "restore") && !strings.Contains(c, "restore --backup") {
+		t.Error("command mentions restore without --backup")
+	}
+}
+
+func TestSkillBareFlagRuleHasRestoreException(t *testing.T) {
+	s, _ := rendered(t)
+	if !strings.Contains(s, "except `restore` without `--backup`, which restores the latest backup") {
+		t.Error("SKILL.md lacks the restore exception to the usage-error rule")
+	}
+}
+
+func TestSkillPinsExit3DoNotApply(t *testing.T) {
+	s, _ := rendered(t)
+	for _, frag := range []string{"DO NOT apply", "exit code 3", "separate terminal"} {
 		if !strings.Contains(s, frag) {
 			t.Errorf("SKILL.md missing %q", frag)
 		}

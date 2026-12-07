@@ -36,6 +36,14 @@ func (e *usageError) Full() string {
 	return e.Msg + "\n" + e.Hint
 }
 
+func isSubcommandName(a string) bool {
+	switch a {
+	case "list-sessions", "restore", "backups", "install-skill", "version", "help":
+		return true
+	}
+	return false
+}
+
 // errHelp is returned by parseFlags when -h or --help is given.
 var errHelp = errors.New("help requested")
 
@@ -110,6 +118,8 @@ func parseFlags(specs []flagSpec, args []string) (*parsedFlags, error) {
 			return nil, errHelp
 		case a == "--":
 			return nil, &usageError{Msg: `the "--" terminator is not supported`, Hint: "use --flag=value for values starting with -"}
+		case !strings.HasPrefix(a, "-") && isSubcommandName(a):
+			return nil, &usageError{Msg: fmt.Sprintf("unexpected argument %q", a), Hint: fmt.Sprintf("put the subcommand first: claude-mv %s [flags]", a)}
 		case !strings.HasPrefix(a, "-"):
 			return nil, &usageError{Msg: fmt.Sprintf("unexpected argument %q", a), Hint: "use --from-dir/--to-dir/--session"}
 		case !strings.HasPrefix(a, "--"):

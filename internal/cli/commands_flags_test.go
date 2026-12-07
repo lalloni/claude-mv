@@ -250,3 +250,48 @@ func TestUnknownSubcommandLikePositionalIsUsageError(t *testing.T) {
 		}
 	}
 }
+
+func TestSubcommandAfterFlagGetsPutFirstHint(t *testing.T) {
+	w := newWorld(t)
+	for _, name := range []string{"list-sessions", "restore", "backups", "install-skill", "version", "help"} {
+		for _, args := range [][]string{{"--json", name}, {"--claude-dir", w.base, name}, {"--json", name, "--from-dir", "x"}} {
+			code, _, errs := w.run(args...)
+			want := "unexpected argument \"" + name + "\"\nput the subcommand first: claude-mv " + name + " [flags]\n"
+			if code != 2 || !strings.Contains(errs, want) {
+				t.Fatalf("%v: code=%d err=%q", args, code, errs)
+			}
+		}
+	}
+}
+
+func TestPickHintIsPerCommand(t *testing.T) {
+	w := newWorld(t)
+	for _, tc := range []struct {
+		args []string
+		hint string
+	}{
+		{[]string{"--pick"}, "use --session without a value"},
+		{[]string{"restore", "--pick"}, "use --backup without a value"},
+		{[]string{"list-sessions", "--pick"}, "use --from-dir without a value"},
+	} {
+		code, _, errs := w.run(tc.args...)
+		if code != 2 || !strings.Contains(errs, "--pick was removed\n"+tc.hint+"\n") {
+			t.Fatalf("%v: code=%d err=%q", tc.args, code, errs)
+		}
+	}
+}
+
+func TestInstallSkillStrayWordHint(t *testing.T) {
+	code, _, errs := runSkill(t, t.TempDir(), t.TempDir(), "user")
+	if code != 2 || !strings.Contains(errs, "unexpected argument \"user\"\nuse --scope user|project\n") {
+		t.Fatalf("code=%d err=%q", code, errs)
+	}
+}
+
+func TestRestoreHelpBackupText(t *testing.T) {
+	w := newWorld(t)
+	_, out, _ := w.run("restore", "-h")
+	if !strings.Contains(out, "absent: picker at a terminal, else the latest") {
+		t.Fatalf("help = %q", out)
+	}
+}

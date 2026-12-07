@@ -101,8 +101,10 @@ must not already exist and its parent must (with `--no-mv` these folder checks a
 | `claude-mv install-skill` | Install the Claude Code skill and slash command |
 | `claude-mv version` / `help` | Version / usage |
 
-The subcommand must be the first argument: `claude-mv list-sessions --json`
-works, `claude-mv --json list-sessions` is a usage error. `claude-mv -h` and
+The subcommand must be the first argument: `claude-mv list-sessions --from-dir DIR --json`
+works, `claude-mv --json list-sessions` is a usage error (hint: `put the subcommand
+first: claude-mv list-sessions [flags]`). `list-sessions` without `--from-dir`
+exits 2 when there is no terminal. `claude-mv -h` and
 `claude-mv COMMAND -h` (or `--help`) print the usage of that command to stdout
 and exit 0.
 
@@ -194,7 +196,7 @@ interactive.
   still counts messages exactly. The search matches the visible text.
 - **Project list.** The real path comes from the sessions' `cwd` (the same rule
   the planner uses). A `missing` marker means the folder is gone from disk; `?`
-  means the path could not be recovered (the slug is shown): `list-sessions` works for it, a `missing` project is a valid move FROM (the folder was already moved; use `--no-mv`), but a `?` project is refused as FROM or TO with `path unknown for project <slug>; pass FROM explicitly`. Slugs that share a
+  means the path could not be recovered (the slug is shown): `list-sessions` works for it, a `missing` project is a valid move FROM (the folder was already moved; use `--no-mv`), but a `?` project is refused as FROM or TO with `path unknown for project <slug>; pass --from-dir explicitly` (or `--to-dir`). Slugs that share a
   path are merged. Newest activity first.
 - **Preview.** The project preview (newest 10 session titles) is computed for
   the highlighted project only. Session and backup previews are static.

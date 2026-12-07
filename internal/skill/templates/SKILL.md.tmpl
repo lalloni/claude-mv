@@ -15,7 +15,7 @@ Never edit anything under `~/.claude` or `~/.claude.json` by hand. Never try to 
 
 All parameters are flags: `--from-dir DIR`, `--to-dir DIR`, `--session ID` (repeatable), `--backup ID`. There are no positional arguments. The subcommand (`list-sessions`, `restore`, `backups` and `install-skill`) must be the first argument, before any flag (`claude-mv list-sessions --from-dir DIR --json`, not `claude-mv --json list-sessions`).
 
-A bare flag (`--from-dir`, `--to-dir`, `--session` or `--backup` without a value) opens a picker only a human can answer. The fuzzy pickers open only for a human at a terminal (stdin and stderr are terminals and `--json` is not set). Claude runs without a terminal, so you must ALWAYS give every value explicitly and never rely on a picker; never try to answer one. Without a terminal a missing or bare flag is a usage error (exit 2). Always add `--json` where the commands below show it.
+A bare flag (`--from-dir`, `--to-dir`, `--session` or `--backup` without a value) opens a picker only a human can answer. The fuzzy pickers open only for a human at a terminal (stdin and stderr are terminals and `--json` is not set). Claude runs without a terminal, so you must ALWAYS give every value explicitly and never rely on a picker; never try to answer one. Without a terminal a missing or bare flag is a usage error (exit 2), except `restore` without `--backup`, which restores the latest backup (do not rely on that either; see Undo). Always add `--json` where the commands below show it.
 
 A value that starts with `-` must be written `--flag=value` (for example `--from-dir=-weird`), and always shell-quote paths and ids.
 
@@ -66,7 +66,7 @@ Without `--session` or `--grep` the whole folder moves. In session mode the fold
 ## Undo
 
 - `claude-mv backups` lists backups (newest first); add `--json` for machine output.
-- `claude-mv restore` undoes the latest apply when run without a terminal (as Claude does); only a human at a terminal gets a backup picker. Pass the id explicitly when the user names a backup: `claude-mv restore --backup ID` undoes a specific one. Restore changes files, so confirm with the user first. Restore moves the folder back too if it was moved.
+- To undo, never plain `claude-mv restore`: it picks the newest backup, which may already be restored (backups stay `applied` after a restore) or not the move the user means. Instead run `claude-mv backups --json`, show the user the backup you would restore (id, mode, from -> to and whether it is `applied`), and ask them to confirm. Only after they confirm, run an explicit `claude-mv restore --backup ID`. Restore changes files, so confirm with the user first. Restore moves the folder back too if it was moved.
 - Restore undoes only claude-mv's own changes to `history.jsonl` and `~/.claude.json`, keeping later edits. If restore refuses (files changed since the apply, or a shared file it cannot undo exactly), show the user what it reports. Add `--force` only after the user has reviewed it and confirmed: `--force` may restore a file byte-for-byte from the backup, losing later changes. Never run `--force` without their confirmation.
 
 Backups are never deleted automatically.

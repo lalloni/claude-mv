@@ -154,13 +154,19 @@ var flagHelp = map[string]string{
 	"no-mv":       "do not rename the folder, only update Claude state",
 	"apply":       "perform the move (default: only print the plan)",
 	"yes":         "with --apply, do not ask for confirmation",
-	"backup":      "backup id to restore (no value: pick; absent: the latest)",
+	"backup":      "backup id to restore (no value: pick; absent: picker at a terminal, else the latest)",
 	"force":       "restore even if files changed since the apply",
 	"scope":       "install for the user (~/.claude) or the project (git root); default user",
 	"dir":         "base directory to install under (overrides --scope)",
 	"json":        "machine-readable JSON on stdout",
 	"claude-dir":  "Claude config directory (default ~/.claude)",
 	"claude-json": "Claude state file (default ~/.claude.json)",
+}
+
+// pickHints is the per-subcommand hint for the removed --pick flag.
+var pickHints = map[string]string{
+	"restore":       "use --backup without a value",
+	"list-sessions": "use --from-dir without a value",
 }
 
 // cmdUsage is the usage text of a subcommand, generated from its flag table.
@@ -199,6 +205,9 @@ func parseCmd(name string, specs []flagSpec, posHint string, args []string, stdo
 	if errors.As(err, &ue) {
 		if strings.HasPrefix(ue.Msg, "unexpected argument") {
 			ue = &usageError{Msg: ue.Msg, Hint: posHint}
+		}
+		if hint, ok := pickHints[name]; ok && ue.Msg == "--pick was removed" {
+			ue = &usageError{Msg: ue.Msg, Hint: hint}
 		}
 		msg = ue.Full()
 	}
@@ -676,7 +685,7 @@ func runRestore(args []string, stdout, stderr io.Writer, env Env) int {
 }
 
 func runInstallSkill(args []string, stdout, stderr io.Writer, env Env) int {
-	pf, code := parseCmd("install-skill", installSkillSpecs(), "install-skill takes no arguments", args, stdout, stderr)
+	pf, code := parseCmd("install-skill", installSkillSpecs(), "use --scope user|project", args, stdout, stderr)
 	if code >= 0 {
 		return code
 	}

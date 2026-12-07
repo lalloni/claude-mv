@@ -181,7 +181,7 @@ usage_err "bare --backup" "--backup" restore --backup
 usage_err "list-sessions bare --from-dir" "--from-dir" list-sessions --from-dir
 usage_err "old positional FROM TO" "use --from-dir/--to-dir/--session" "$ALPHA" "$BETA"
 usage_err "--pick" "use --session without a value" --pick
-usage_err "--json before the subcommand" "unexpected argument" --json list-sessions
+usage_err "--json before the subcommand" "put the subcommand first: claude-mv list-sessions" --json list-sessions
 
 step "live session guard recognizes a real process (non-UTC machine simulated)"
 # Claude records procStart in UTC; simulate a non-UTC host even when CI is UTC.
