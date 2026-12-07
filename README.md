@@ -386,10 +386,18 @@ of `{id, size, modified, messages, first_prompt, title}`; `restore --json` is
   cleaned up. Remove them by hand:
   1. Confirm that `claude-mv list-sessions --from-dir <new path>` shows the
      sessions.
-  2. Work out the old slug: the old absolute path with every
-     non-alphanumeric character replaced by `-` (`claude-mv list-sessions`
-     and the picker show slugs).
-  3. Run `rm -r ~/.claude/projects/<old slug>`, plus the slug of each
+  2. Work out the old slug: take the old absolute path (symlinks resolved,
+     so `/tmp/x` is `/private/tmp/x` on macOS) and replace every character
+     that is not an ASCII letter or digit with `-`. An accented letter
+     becomes one `-`, and an emoji or other non-BMP character becomes `--`.
+     Neither `list-sessions` nor the picker prints slugs; use
+     `ls ~/.claude/projects` to compare.
+  3. Before each deletion, confirm the folder is the right one with
+     `claude-mv list-sessions --from-dir <old path>` (and
+     `--from-dir <old path>/<sub>` for a descendant). A sibling project such
+     as `<old path>-x` has the same slug as `<old path>/x`, so check before
+     you delete.
+  4. Run `rm -r ~/.claude/projects/<old slug>`, plus the slug of each
      descendant folder of the old path.
 
   Do not use `claude-mv restore` for this. Restore only undoes a move, and it
