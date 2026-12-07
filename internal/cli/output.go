@@ -156,6 +156,12 @@ func printResult(w io.Writer, r *apply.Result) {
 	fmt.Fprintf(w, "  rewrites: %d cwd line(s), %d history line(s), %d run record(s), %d .claude.json key(s)\n",
 		r.CwdRewrites, r.HistoryRewrites, r.RunRecordRewrites, r.KeyMoves)
 	fmt.Fprintf(w, "  folder moved: %v\n", r.FolderMoved)
+	if r.SourceDirsRemoved > 0 {
+		fmt.Fprintf(w, "  Removed %d old session folder(s)\n", r.SourceDirsRemoved)
+	}
+	for _, k := range r.SourceDirsKept {
+		fmt.Fprintf(w, "  Kept old session folder %s: %s\n", k.Slug, k.Reason)
+	}
 	fmt.Fprintf(w, "Resume with: %s\n", r.ResumeHint)
 	fmt.Fprintf(w, "Undo with: claude-mv restore --backup %s\n", r.BackupID)
 }

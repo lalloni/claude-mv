@@ -88,7 +88,7 @@ Calls made:
 - **Exit codes:** 0 ok; 1 error; 2 usage; 3 plan blocked by a live session; 4 plan blocked by conflicts. `--json` includes `blocked: [{code, detail}]`. `--apply` without a TTY and without `--yes` fails with exit 2.
 - **Paths:** FROM and TO are made absolute and symlinks resolved. If TO is an existing directory, refuse (no `mv`-style move-into). Case-only renames on case-insensitive APFS are supported (rename via a temp name; the collision check compares case-insensitively there).
 - **`install-skill --scope project`:** relative to the git root if inside a repo, else the current directory.
-- **`--delete-source`:** removed from v1. The old slug dir is always kept as part of the backup, and `restore` brings it back.
+- **`--delete-source`:** removed from v1. The old slug dir is always kept as part of the backup, and `restore` brings it back. *(Superseded by 2026-12-06-remove-source-slug-dirs-design.md: directory moves now remove the old slug dir after verifying the copy; the backup still holds it and `restore` brings it back.)*
 
 ### Session-level mode (in v1, per user decision)
 

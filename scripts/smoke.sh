@@ -106,6 +106,28 @@ step "restore"
 CM restore --backup "$BID" > /dev/null || fail "restore failed"
 same_as_snap "after restore"
 
+step "directory move removes the old session folder; moving back works"
+sleep 1
+CM --from-dir "$ALPHA" --to-dir "$BETA" --apply --yes --json > "$TMP/rm.json" 2> "$TMP/rm.err" || { cat "$TMP/rm.err" >&2; fail "apply for old-folder removal failed"; }
+RMN=$(sed -n 's/.*"source_dirs_removed": *\([0-9][0-9]*\).*/\1/p' "$TMP/rm.json")
+[ -n "$RMN" ] && [ "$RMN" -ge 1 ] || { cat "$TMP/rm.json" >&2; fail "source_dirs_removed missing or < 1 in apply result"; }
+grep -q '"source_dirs_kept": \[\]' "$TMP/rm.json" || fail "source_dirs_kept is not []"
+ASLUG="$CDIR/projects/$(slug "$ALPHA")"
+[ ! -e "$ASLUG" ] || fail "old session folder $ASLUG still exists after the move"
+[ -f "$BSLUG/s1.jsonl" ] && [ -f "$BSLUG/s2.jsonl" ] || fail "sessions missing in the new session folder"
+sleep 1
+set +e; CM --from-dir "$BETA" --to-dir "$ALPHA" > "$TMP/back.plan" 2>&1; rc=$?; set -e
+[ "$rc" -eq 0 ] || { cat "$TMP/back.plan" >&2; fail "plan for moving back exited $rc, want 0"; }
+set +e; CM --from-dir "$BETA" --to-dir "$ALPHA" --apply --yes --json > "$TMP/back.json" 2> "$TMP/back.err"; rc=$?; set -e
+[ "$rc" -eq 0 ] || { cat "$TMP/back.err" >&2; fail "moving back exited $rc, want 0"; }
+[ -f "$ASLUG/s1.jsonl" ] && [ -f "$ASLUG/s2.jsonl" ] || fail "sessions missing in the restored old session folder"
+[ ! -e "$BSLUG" ] || fail "session folder of the moved-from path still exists after moving back"
+[ -d "$ALPHA/src" ] && [ ! -e "$BETA" ] || fail "folder not moved back"
+sleep 1
+CM restore --backup "$(sed -n 's/.*"backup_id": "\([^"]*\)".*/\1/p' "$TMP/back.json")" > /dev/null || fail "restore of the move back failed"
+CM restore --backup "$(sed -n 's/.*"backup_id": "\([^"]*\)".*/\1/p' "$TMP/rm.json")" > /dev/null || fail "restore of the first move failed"
+same_as_snap "after undoing both moves"
+
 step "session mode (--session s1 into gamma)"
 sleep 1   # backup ids are per-second; two applies in one second are refused
 set +e; CM --from-dir "$ALPHA" --to-dir "$GAMMA" --session s1 --apply --yes --json > "$TMP/sess.json" 2> "$TMP/sess.err"; rc=$?; set -e

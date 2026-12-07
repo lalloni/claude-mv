@@ -16,7 +16,7 @@ What it touches:
 
 | Target | Change |
 |---|---|
-| `~/.claude/projects/<slug>/` for the folder and every descendant folder | copied to the new slug; `cwd` rewritten in `.jsonl` lines; other entries (`memory/`, sidecar dirs) copied |
+| `~/.claude/projects/<slug>/` for the folder and every descendant folder | copied to the new slug; `cwd` rewritten in `.jsonl` lines; other entries (`memory/`, sidecar dirs) copied; then the old slug dirs are removed once verified (see [Safety model](#safety-model)) |
 | `~/.claude/history.jsonl` | `project` field rewritten |
 | `~/.claude/sessions/*.json` | `cwd` rewritten |
 | `~/.claude.json` `.projects` | keys re-keyed old path to new path (trust, allowed tools, MCP settings) |
@@ -279,6 +279,8 @@ Apply result (`--apply --yes --json`):
 | `run_record_rewrites` | `sessions/*.json` files whose `cwd` changed |
 | `key_moves` | `.claude.json` keys re-keyed (a number here, an array in the plan) |
 | `folder_moved` | bool |
+| `source_dirs_removed` | Old session folders (`~/.claude/projects/<old slug>`) removed after the move; directory mode only, `0` otherwise |
+| `source_dirs_kept` | Array of `{slug, reason}` for old session folders that were kept (always present, `[]` when none) |
 | `resume_hint` | Shell command to resume, e.g. `cd /new/path && claude --resume` |
 
 Other documents: `backups --json` is an array of `{id, created, mode, applied,
@@ -292,6 +294,17 @@ of `{id, size, modified, messages, first_prompt, title}`; `restore --json` is
   copied (plain copies, with a manifest of sizes and sha256) to
   `~/.claude/.claude-mv/backups/<UTC timestamp>/`. Backups are never deleted
   automatically. Every `--apply` takes one, including `--no-mv`.
+- **Old session folders are removed after verification.** A directory move
+  copies the sessions to the new slug dir, then removes each old one (the
+  folder's and its descendants') so a moved project is listed once and moving
+  back does not conflict. Each old folder is removed only after claude-mv
+  checks that the new one holds everything in it (files byte-identical,
+  `.jsonl` files by line counts since `cwd` was rewritten) and that it has not
+  changed since it was copied. The backup keeps the originals and `restore`
+  brings the old folders back. A folder that fails a check is kept and
+  reported (`Kept old session folder <slug>: <reason>`, and
+  `source_dirs_kept` in `--json`). Session mode moves only the chosen
+  sessions out of the source project, which stays.
 - **Atomic writes.** Rewritten files go to a temp file in the same directory,
   are fsynced, then renamed over the original.
 - **Order of operations.** Backup, copy session stores, rewrite state files,
@@ -363,6 +376,14 @@ of `{id, size, modified, messages, first_prompt, title}`; `restore --json` is
 - Restoring an older backup of a chained sequence of moves (A to B, then B to
   C) fails with a `neither <From> nor <To> ... exists` error, because the
   later move superseded it. Restore the newer backup first.
+- Old session folders left by earlier versions (which always kept them) are not
+  cleaned up. Delete `~/.claude/projects/<old slug>` for the old project once
+  by hand, or run `claude-mv restore` for that move.
+- An old session folder is kept, with a warning line, when it changed after
+  the copy (for example a Claude window wrote to it) or the new folder is
+  incomplete. It is safe to delete by hand once you have checked it.
+- A same-directory rename that only changes case on a case-insensitive
+  filesystem has no old folder to remove and is not reported.
 - Windows is unsupported.
 
 ## Using it from Claude Code
@@ -410,7 +431,7 @@ just install [user] / uninstall [user]
 `just smoke` runs the real binary against a temp-dir HOME (it never touches
 the real one): plan leaves the tree identical, `--apply --yes --json` moves the
 folder and rewrites state (the sibling-prefix project stays untouched),
-`restore` returns the tree identical to a pre-apply snapshot, then a session
+`restore` returns the tree identical to a pre-apply snapshot, the old session folder is gone after a directory move and a move back works, then a session
 move, its restore, `install-skill --dir`, and the non-interactive rules
 (bare flags and the removed positional/`--pick` forms exit 2 without a
 terminal, including with stdin and stderr on `/dev/null`).

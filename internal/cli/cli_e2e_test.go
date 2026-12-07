@@ -765,3 +765,69 @@ func TestApplyFailureHintUsesBackupFlag(t *testing.T) {
 		t.Fatalf("err=%s", errb.String())
 	}
 }
+
+func TestPrintResultMentionsRemovedSourceDirs(t *testing.T) {
+	base := apply.Result{BackupID: "B1", ResumeHint: "cd /x && claude --resume", SourceDirsKept: []apply.SourceKept{}}
+
+	var none bytes.Buffer
+	printResult(&none, &base)
+	if strings.Contains(none.String(), "old session folder") {
+		t.Fatalf("nothing removed or kept, yet output mentions it:\n%s", none.String())
+	}
+
+	removed := base
+	removed.SourceDirsRemoved = 2
+	var b bytes.Buffer
+	printResult(&b, &removed)
+	if !strings.Contains(b.String(), "Removed 2 old session folder(s)") || strings.Contains(b.String(), "Kept old") {
+		t.Fatalf("removed output:\n%s", b.String())
+	}
+
+	kept := base
+	kept.SourceDirsRemoved = 1
+	kept.SourceDirsKept = []apply.SourceKept{
+		{Slug: "-a-b", Reason: "source changed after copy"},
+		{Slug: "-a-c", Reason: "destination incomplete: x is missing at the destination"},
+	}
+	b.Reset()
+	printResult(&b, &kept)
+	for _, want := range []string{
+		"Removed 1 old session folder(s)",
+		"Kept old session folder -a-b: source changed after copy",
+		"Kept old session folder -a-c: destination incomplete: x is missing at the destination",
+	} {
+		if !strings.Contains(b.String(), want) {
+			t.Fatalf("output lacks %q:\n%s", want, b.String())
+		}
+	}
+
+	onlyKept := base
+	onlyKept.SourceDirsKept = kept.SourceDirsKept[:1]
+	b.Reset()
+	printResult(&b, &onlyKept)
+	if strings.Contains(b.String(), "Removed") || !strings.Contains(b.String(), "Kept old session folder -a-b") {
+		t.Fatalf("only-kept output:\n%s", b.String())
+	}
+}
+
+func TestApplyJSONIncludesSourceDirFields(t *testing.T) {
+	w := newWorld(t)
+	code, out, errs := w.run("--from-dir", w.from, "--to-dir", w.to, "--apply", "--yes", "--json")
+	if code != 0 {
+		t.Fatalf("code=%d err=%s", code, errs)
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(out), &m); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if _, ok := m["source_dirs_removed"]; !ok {
+		t.Fatalf("no source_dirs_removed: %s", out)
+	}
+	if string(m["source_dirs_kept"]) != "[]" {
+		t.Fatalf("source_dirs_kept = %s, want []", m["source_dirs_kept"])
+	}
+	var n int
+	if err := json.Unmarshal(m["source_dirs_removed"], &n); err != nil || n < 1 {
+		t.Fatalf("source_dirs_removed = %s, want >= 1", m["source_dirs_removed"])
+	}
+}
