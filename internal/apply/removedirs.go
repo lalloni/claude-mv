@@ -9,30 +9,66 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
+	"syscall"
 )
 
 // beforeRemoveDir is a test hook run before each source slug dir is checked
 // and removed (see SetBeforeRemoveDir in export_test.go).
 var beforeRemoveDir func(path string)
 
+// beforeFinalCheck is a test hook run after the slow checks of a source slug
+// dir passed (verifyTreeCovers) and right before the last check that it is
+// unchanged and its removal (see SetBeforeFinalCheck in export_test.go).
+var beforeFinalCheck func(path string)
+
 // reasonSourceChanged keeps a source slug dir that differs from what
 // copy_slugs read: its destination may not hold the newer content.
 const reasonSourceChanged = "source changed after copy"
 
 // srcStat is what copy_slugs saw of one source entry when it copied it.
+// dev, ino and ctime come from the platform's stat when available (darwin,
+// linux); they catch a file replaced by another of the same size and an
+// mtime restored with touch -r.
 type srcStat struct {
-	typ   fs.FileMode // type bits only
-	size  int64       // not for directories
-	mtime int64       // UnixNano; not for directories
+	typ        fs.FileMode // type bits only
+	dev, ino   uint64
+	size       int64 // not for directories
+	mtime      int64 // UnixNano; not for directories
+	ctime      int64 // UnixNano; not for directories
+	hasSysStat bool
 }
 
 func statOf(info fs.FileInfo) srcStat {
 	s := srcStat{typ: info.Mode().Type()}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if ok {
+		s.hasSysStat = true
+		s.dev, s.ino = uint64(st.Dev), st.Ino // Dev is int32 on darwin, uint64 on linux
+	}
 	if !info.IsDir() {
 		s.size, s.mtime = info.Size(), info.ModTime().UnixNano()
+		if ok {
+			s.ctime = ctimeOf(st)
+		}
 	}
 	return s
+}
+
+// ctimeOf reads the status-change time of st; the field is Ctimespec on
+// darwin and Ctim on linux, so it is looked up by name (no build tags).
+// It returns 0 when neither exists.
+func ctimeOf(st *syscall.Stat_t) int64 {
+	v := reflect.ValueOf(st).Elem()
+	for _, name := range []string{"Ctim", "Ctimespec"} {
+		if f := v.FieldByName(name); f.IsValid() {
+			if ts, ok := f.Interface().(syscall.Timespec); ok {
+				return ts.Nano()
+			}
+		}
+	}
+	return 0
 }
 
 // recordCopied remembers a source entry as copy_slugs saw it, before reading
@@ -45,8 +81,9 @@ func (a *applier) recordCopied(path string, info fs.FileInfo) {
 }
 
 // sourceUnchanged reports whether the tree at src is exactly what copy_slugs
-// recorded: the same entries (none new, none missing) with the same type
-// and, for non-directories, the same size and mtime.
+// recorded: the same entries (none new, none missing) with the same type,
+// device and inode and, for non-directories, the same size, mtime and
+// ctime. It only stats, so it is cheap enough to run right before removal.
 func (a *applier) sourceUnchanged(src string) bool {
 	seen := 0
 	err := filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
@@ -105,7 +142,18 @@ func (a *applier) removeSourceDirs() error {
 		if sc.sameDir || sameFile(sc.src, sc.dst) {
 			continue
 		}
-		if reason := a.keepReason(sc); reason != "" {
+		reason := a.keepReason(sc)
+		if reason == "" {
+			if beforeFinalCheck != nil {
+				beforeFinalCheck(sc.src)
+			}
+			// Last, right before the removal and after the slow destination
+			// check, so a write that landed meanwhile keeps the folder.
+			if !a.sourceUnchanged(sc.src) {
+				reason = reasonSourceChanged
+			}
+		}
+		if reason != "" {
 			a.res.SourceDirsKept = append(a.res.SourceDirsKept, SourceKept{Slug: filepath.Base(sc.src), Reason: reason})
 			continue
 		}
@@ -125,10 +173,11 @@ func (a *applier) removeSourceDirs() error {
 
 // keepReason returns why the source slug dir of sc must not be removed, or
 // "" when it may: it is a real directory (not a symlink) directly under the
-// projects dir, it is not another pair's destination (os.SameFile), it is
-// unchanged since copy_slugs read it, and its destination holds everything
-// that is in it (verifyTreeCovers). The caller has already skipped a source
-// that is the same directory as its own destination.
+// projects dir, it is not another pair's destination (os.SameFile), and its
+// destination holds everything that is in it (verifyTreeCovers). The caller
+// has already skipped a source that is the same directory as its own
+// destination, and checks that the source is unchanged since the copy last,
+// right before removing it.
 func (a *applier) keepReason(sc slugCopy) string {
 	projects := filepath.Clean(a.l.ProjectsDir())
 	if filepath.Dir(sc.src) != projects {
@@ -149,9 +198,6 @@ func (a *applier) keepReason(sc slugCopy) string {
 		if sameFile(sc.src, o.dst) {
 			return "is also the destination of " + filepath.Base(o.src)
 		}
-	}
-	if !a.sourceUnchanged(sc.src) {
-		return reasonSourceChanged
 	}
 	if err := verifyTreeCovers(sc.src, sc.dst); err != nil {
 		return "destination incomplete: " + err.Error()

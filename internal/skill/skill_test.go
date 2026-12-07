@@ -316,3 +316,21 @@ func TestCommandArgumentHint(t *testing.T) {
 		t.Errorf("command argument-hint wrong:\n%s", c)
 	}
 }
+
+func TestSkillRelaysKeptSourceFolders(t *testing.T) {
+	s, c := rendered(t)
+	for name, text := range map[string]string{"SKILL.md": s, "command": c} {
+		for _, frag := range []string{
+			"every entry in `source_dirs_kept`",
+			"slug and reason",
+			"Never delete a kept folder yourself",
+		} {
+			if !strings.Contains(text, frag) {
+				t.Errorf("%s missing %q", name, frag)
+			}
+		}
+	}
+	if !strings.Contains(s, "`source changed after copy`") {
+		t.Error("SKILL.md does not explain the source-changed reason")
+	}
+}

@@ -23,3 +23,13 @@ func SetBeforeRemoveDir(f func(path string)) func() {
 	beforeRemoveDir = f
 	return func() { beforeRemoveDir = nil }
 }
+
+// SetBeforeFinalCheck installs a hook run in directory mode's remove_sources
+// after a source slug dir passed the destination check and right before the
+// final unchanged-source check and its removal. It returns a function that
+// removes the hook. The hook is package-global: tests that set it must not
+// run in parallel.
+func SetBeforeFinalCheck(f func(path string)) func() {
+	beforeFinalCheck = f
+	return func() { beforeFinalCheck = nil }
+}

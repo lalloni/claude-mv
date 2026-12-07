@@ -194,3 +194,16 @@ func TestSameDirectoryAsDestinationIsSkippedSilently(t *testing.T) {
 		t.Fatalf("result %+v", a.res)
 	}
 }
+
+func TestStatOfRecordsInodeAndCtime(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "f")
+	write(t, p, "x")
+	info, err := os.Lstat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := statOf(info)
+	if !s.hasSysStat || s.ino == 0 || s.ctime == 0 {
+		t.Fatalf("platform stat not used: %+v", s)
+	}
+}

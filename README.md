@@ -308,8 +308,9 @@ of `{id, size, modified, messages, first_prompt, title}`; `restore --json` is
 - **Atomic writes.** Rewritten files go to a temp file in the same directory,
   are fsynced, then renamed over the original.
 - **Order of operations.** Backup, copy session stores, rewrite state files,
-  rename the folder last. A failure before the rename leaves the original
-  folder untouched. If a later step fails, the apply rolls back and reports.
+  rename the folder, verify, then remove the old session folders. A failure
+  before the rename leaves the original folder untouched. If a later step
+  fails, the apply rolls back and reports.
 - **Collisions are refused, not merged.** If the destination slug dir has
   files that would be overwritten, or `~/.claude.json` already has a project
   for TO, the plan is blocked (exit 4) and lists them. Identical files are not
@@ -351,7 +352,12 @@ of `{id, size, modified, messages, first_prompt, title}`; `restore --json` is
   such a shared file is then restored byte-for-byte from the backup, which
   discards every change made to it since the apply, and restore prints a
   `WARNING:` line naming it. After a hard crash (SIGKILL, power loss) run
-  `claude-mv restore`; the manifest's progress record makes that work.
+  `claude-mv restore`; the manifest's progress record makes that work. The
+  exception is a kill during the removal of an old session folder: that
+  folder is then partly removed and restore lists it as changed since the
+  apply. When the only paths restore lists are old session folders
+  (`~/.claude/projects/<slug>`) after such a crash, `--force` is safe: it
+  recreates them from the backup.
 - **Interrupts.** Ctrl-C, SIGTERM and SIGHUP during an apply do not kill it
   mid-step: it stops at the next step or file boundary, rolls back, prints
   "interrupted" with the backup id and exits 1 (an interrupt after the last
@@ -377,11 +383,28 @@ of `{id, size, modified, messages, first_prompt, title}`; `restore --json` is
   C) fails with a `neither <From> nor <To> ... exists` error, because the
   later move superseded it. Restore the newer backup first.
 - Old session folders left by earlier versions (which always kept them) are not
-  cleaned up. Delete `~/.claude/projects/<old slug>` for the old project once
-  by hand, or run `claude-mv restore` for that move.
-- An old session folder is kept, with a warning line, when it changed after
-  the copy (for example a Claude window wrote to it) or the new folder is
-  incomplete. It is safe to delete by hand once you have checked it.
+  cleaned up. Remove them by hand:
+  1. Confirm that `claude-mv list-sessions --from-dir <new path>` shows the
+     sessions.
+  2. Work out the old slug: the old absolute path with every
+     non-alphanumeric character replaced by `-` (`claude-mv list-sessions`
+     and the picker show slugs).
+  3. Run `rm -r ~/.claude/projects/<old slug>`, plus the slug of each
+     descendant folder of the old path.
+
+  Do not use `claude-mv restore` for this. Restore only undoes a move, and it
+  undoes the whole move, never just a cleanup. Once the moved project has
+  been used, restore refuses, and `--force` then discards the sessions
+  written since the move.
+- An old session folder is kept, with a warning line, when a safety check
+  fails: it changed after the copy (for example a Claude window wrote to it)
+  or the new folder is incomplete. A folder kept with the reason `source
+  changed after copy` may hold newer content than the new folder. Copy any
+  session or file you need into the new folder before deleting the old one.
+  A `claude-mv restore` of that move resets the kept folder to its pre-move
+  state, dropping lines written to it during the apply.
+- An unreadable file inside an old session folder makes the move roll back
+  safely (exit 1) rather than keeping that folder with a warning.
 - A same-directory rename that only changes case on a case-insensitive
   filesystem has no old folder to remove and is not reported.
 - Windows is unsupported.
@@ -408,7 +431,8 @@ will:
    quoted paths).
 3. On exit 2 or 4, explain and stop.
 4. On exit 0, ask you to confirm, then run `claude-mv --from-dir FROM --to-dir TO
-   --apply --yes --json` and report the backup id and resume hint.
+   --apply --yes --json` and report the backup id and resume hint, plus every
+   old session folder that was kept and why (Claude never deletes one itself).
 5. On exit 1, re-plan and retry once if `.claude.json` changed meanwhile;
    if the rollback failed, show you the `restore --force` command and stop.
 
@@ -431,8 +455,9 @@ just install [user] / uninstall [user]
 `just smoke` runs the real binary against a temp-dir HOME (it never touches
 the real one): plan leaves the tree identical, `--apply --yes --json` moves the
 folder and rewrites state (the sibling-prefix project stays untouched),
-`restore` returns the tree identical to a pre-apply snapshot, the old session folder is gone after a directory move and a move back works, then a session
-move, its restore, `install-skill --dir`, and the non-interactive rules
+`restore` returns the tree identical to a pre-apply snapshot, the old
+session folder is gone after a directory move and a move back works, then a
+session move, its restore, `install-skill --dir`, and the non-interactive rules
 (bare flags and the removed positional/`--pick` forms exit 2 without a
 terminal, including with stdin and stderr on `/dev/null`).
 

@@ -49,6 +49,8 @@ A value that starts with `-` must be written `--flag=value` (for example `--from
 
    with the same flags as the plan, except that in session mode you pass the plan's `session_ids` as repeated `--session ID` flags and never `--grep` (the user approved that exact set). `--apply` without `--yes` fails when there is no TTY, which is the case when Claude runs it. Report the `backup_id`, the counts, and the `resume_hint` from the result.
 
+   In directory mode the result also has `source_dirs_removed` (old session folders removed after the move was verified) and `source_dirs_kept`. Relay every entry in `source_dirs_kept` to the user, with its slug and reason: that old folder under `~/.claude/projects` was kept because a safety check failed. The move itself succeeded. With the reason `source changed after copy`, the kept folder may hold newer content than the new one (something wrote to it during the move). Tell the user to copy any session or file they need into the new folder first. Never delete a kept folder yourself, and never run `claude-mv restore` as a cleanup.
+
 5. If the apply exits with exit code 1, stdout holds `{"error": ..., "backup_id": ...}` and stderr explains:
    - stderr says `.claude.json` changed (Claude rewrote it meanwhile): re-plan, show the new plan, re-confirm with the user, and retry once.
    - stderr says "rollback FAILED": show the user the `claude-mv restore --backup ID --force` line from stderr (with the real backup id), tell them their files may be partly changed, and stop. Do not run it yourself.

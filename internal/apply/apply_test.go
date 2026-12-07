@@ -1583,9 +1583,9 @@ func TestInterruptDuringRemoveSourcesRollsBack(t *testing.T) {
 }
 
 // changedAfterCopy applies edit to the source tree after the copy (at
-// verify) and checks that the root source slug dir is kept, intact, with
-// the reason "source changed after copy", while the descendant is removed.
-func changedAfterCopy(t *testing.T, w *world, edit func(src string)) {
+// verify) and checks that the root source slug dir is kept, intact, with a
+// reason containing reason, while the descendant is removed.
+func changedAfterCopy(t *testing.T, w *world, reason string, edit func(src string)) {
 	t.Helper()
 	p := dirPlan(t, w, false)
 	src := w.slugDir(w.from)
@@ -1606,14 +1606,14 @@ func changedAfterCopy(t *testing.T, w *world, edit func(src string)) {
 		t.Fatal("unchanged descendant not removed")
 	}
 	eq(t, "removed", res.SourceDirsRemoved, 1)
-	if len(res.SourceDirsKept) != 1 || res.SourceDirsKept[0].Slug != slug.Slug(w.from) || !strings.Contains(res.SourceDirsKept[0].Reason, "source changed after copy") {
-		t.Fatalf("kept %+v", res.SourceDirsKept)
+	if len(res.SourceDirsKept) != 1 || res.SourceDirsKept[0].Slug != slug.Slug(w.from) || !strings.Contains(res.SourceDirsKept[0].Reason, reason) {
+		t.Fatalf("kept %+v, want reason %q", res.SourceDirsKept, reason)
 	}
 }
 
 func TestSourceModifiedAfterCopyIsKept(t *testing.T) {
 	w := newDirWorld(t)
-	changedAfterCopy(t, w, func(src string) {
+	changedAfterCopy(t, w, "source changed after copy", func(src string) {
 		p := filepath.Join(src, "s1.jsonl")
 		cur := readFile(t, p)
 		edited := strings.Replace(cur, `"cwd":`, `"edited":true,"cwd":`, 1) // same line count
@@ -1628,15 +1628,20 @@ func TestPartialLastLineCompletedAfterCopyIsKept(t *testing.T) {
 	w := newDirWorld(t)
 	p := filepath.Join(w.slugDir(w.from), "s1.jsonl")
 	appendFile(t, p, `{"type":"user","cwd":"`+w.from+`","message":"half`) // being written
-	changedAfterCopy(t, w, func(string) {
+	// The completed line is JSON now, its copy is not: the destination check
+	// (which runs before the unchanged-source check) catches it.
+	changedAfterCopy(t, w, "destination incomplete: s1.jsonl", func(string) {
 		appendFile(t, p, ` and the rest"}`+"\n")
 	})
 }
 
 func TestNewSourceFileAfterCopyIsKept(t *testing.T) {
 	w := newDirWorld(t)
-	changedAfterCopy(t, w, func(src string) {
+	changedAfterCopy(t, w, "source changed after copy", func(src string) {
+		// Also at the destination, so only the unchanged-source check can
+		// tell that the source gained an entry after the copy.
 		w.f.WriteFile(filepath.Join(src, "memory", "late.md"), "written after the copy")
+		w.f.WriteFile(filepath.Join(w.slugDir(w.to), "memory", "late.md"), "written after the copy")
 	})
 }
 
@@ -1686,7 +1691,7 @@ func TestHardCrashBetweenRemovalsRestoresWithoutForce(t *testing.T) {
 			})()
 			func() {
 				defer func() {
-					if r := recover(); r != (crashNow{}) {
+					if r := recover(); r != nil && r != (crashNow{}) {
 						panic(r)
 					}
 				}()
@@ -1702,4 +1707,60 @@ func TestHardCrashBetweenRemovalsRestoresWithoutForce(t *testing.T) {
 			sameTree(t, before, snapshot(t, w.base))
 		})
 	}
+}
+
+func TestWriteBetweenVerifyAndRemoveIsKept(t *testing.T) {
+	w := newDirWorld(t)
+	p := dirPlan(t, w, false)
+	src := w.slugDir(w.from)
+	late := `{"type":"user","cwd":"` + w.from + `","message":"written during the checks"}` + "\n"
+	var want map[string]node
+	defer apply.SetBeforeFinalCheck(func(path string) {
+		if path == src { // the destination check already passed this file
+			appendFile(t, filepath.Join(src, "s1.jsonl"), late)
+			want = treeTimes(t, src)
+		}
+	})()
+	res, err := applyT(p, w.f.Layout, apply.Faults{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want == nil {
+		t.Fatal("hook not reached")
+	}
+	sameTree(t, want, treeTimes(t, src)) // nothing lost
+	if !strings.HasSuffix(readFile(t, filepath.Join(src, "s1.jsonl")), late) {
+		t.Fatal("late write lost")
+	}
+	if exists(w.slugDir(w.sub)) {
+		t.Fatal("unchanged descendant not removed")
+	}
+	eq(t, "removed", res.SourceDirsRemoved, 1)
+	if len(res.SourceDirsKept) != 1 || res.SourceDirsKept[0].Slug != slug.Slug(w.from) || res.SourceDirsKept[0].Reason != "source changed after copy" {
+		t.Fatalf("kept %+v", res.SourceDirsKept)
+	}
+}
+
+func TestReplacedFileSameSizeAndMtimeIsKept(t *testing.T) {
+	w := newDirWorld(t)
+	changedAfterCopy(t, w, "source changed after copy", func(src string) {
+		p := filepath.Join(src, "s1.jsonl")
+		st, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cur := readFile(t, p)
+		repl := strings.Replace(cur, "prompt s1", "prompt XX", 1) // same size, same lines
+		if len(repl) != len(cur) || repl == cur {
+			t.Fatal("fixture: replacement must keep the size")
+		}
+		tmp := filepath.Join(src, ".s1.tmp")
+		w.f.WriteFile(tmp, repl)
+		if err := os.Rename(tmp, p); err != nil { // a new file (inode) at the same path
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, st.ModTime(), st.ModTime()); err != nil { // like touch -r
+			t.Fatal(err)
+		}
+	})
 }
